@@ -73,6 +73,15 @@ std::shared_ptr<const Json> loadedState()
                 {"set_qbits", Json::array({7, 90})}}},
         {"notes", {{"autonotes", Json::object()}, {"map_notes", Json::array()}}},
         {"map", {{"name", "New Sorpigal"}, {"houses", Json::array({{{"name", "Temple"}, {"dir", "north"}}})}}},
+        {"shops",
+            Json::array({
+                {{"name", "Initiate Guild of Spirit"}, {"type", "Spirit Guild"}, {"skill_price", 920}},
+                {{"name", "The Knife Shoppe"}, {"type", "Weapon Shop"}, {"skill_price", 500}},
+            })},
+        {"spells",
+            {{"Air Magic",
+                    Json::array({{{"name", "Wizard Eye"}, {"needs", "Normal"}}, {{"name", "Fly"}, {"needs", "Master"}}})},
+                {"Water Magic", Json::array({{{"name", "Town Portal"}, {"needs", "Master"}}})}}},
         {"trainers", trainersState()},
     });
 }
@@ -127,10 +136,10 @@ TEST_CASE("Mcp tools/list names every tool with a schema and truthful annotation
     McpGameHandlers handlers = freshStateHandlers();
     const Json response = respond(request(3, "tools/list"), handlers);
     const Json &tools = response["result"]["tools"];
-    CHECK(tools.size() == 10);
+    CHECK(tools.size() == 12);
 
     for (const char *pName : {"get_overview", "get_party", "get_inventory", "get_quests", "get_notes", "get_map",
-             "find_trainers", "take_screenshot", "list_console_commands", "run_console_command"})
+             "get_shops", "get_spells", "find_trainers", "take_screenshot", "list_console_commands", "run_console_command"})
     {
         const Json *pTool = findTool(tools, pName);
         REQUIRE_MESSAGE(pTool != nullptr, pName);
@@ -234,6 +243,46 @@ TEST_CASE("Mcp member argument takes a position as a number and never falls back
     CHECK(respond(toolCall(5, "get_party", {{"member", -1}}), handlers)["result"]["isError"] == true);
     CHECK(respond(toolCall(6, "get_party", {{"member", true}}), handlers)["result"]["isError"] == true);
     CHECK(respond(toolCall(7, "get_inventory", {{"member", 1.5}}), handlers)["result"]["isError"] == true);
+}
+
+TEST_CASE("Mcp get_shops lists the map's houses and narrows them by name or type")
+{
+    const McpGameHandlers handlers = freshStateHandlers();
+    CHECK(Json::parse(resultText(respond(toolCall(1, "get_shops"), handlers))).size() == 2);
+
+    const Json byName = Json::parse(resultText(respond(toolCall(2, "get_shops", {{"house", "KNIFE"}}), handlers)));
+    REQUIRE(byName.size() == 1);
+    CHECK(byName[0]["skill_price"] == 500);
+
+    const Json byType = Json::parse(resultText(respond(toolCall(3, "get_shops", {{"house", "guild"}}), handlers)));
+    REQUIRE(byType.size() == 1);
+    CHECK(byType[0]["name"] == "Initiate Guild of Spirit");
+
+    CHECK(respond(toolCall(4, "get_shops", {{"house", "bakery"}}), handlers)["result"]["isError"] == true);
+}
+
+TEST_CASE("Mcp get_spells narrows by school and by spell")
+{
+    const McpGameHandlers handlers = freshStateHandlers();
+    CHECK(Json::parse(resultText(respond(toolCall(1, "get_spells"), handlers))).size() == 2);
+
+    const Json air = Json::parse(resultText(respond(toolCall(2, "get_spells", {{"school", "air"}}), handlers)));
+    REQUIRE(air.size() == 1);
+    CHECK(air["Air Magic"].size() == 2);
+
+    const Json portal =
+        Json::parse(resultText(respond(toolCall(3, "get_spells", {{"spell", "portal"}}), handlers)));
+    REQUIRE(portal.size() == 1);
+    CHECK(portal["Water Magic"][0]["needs"] == "Master");
+
+    const Json both = Json::parse(
+        resultText(respond(toolCall(4, "get_spells", {{"school", "air"}, {"spell", "fl"}}), handlers)));
+    REQUIRE(both["Air Magic"].size() == 1);
+    CHECK(both["Air Magic"][0]["name"] == "Fly");
+
+    CHECK(respond(toolCall(5, "get_spells", {{"spell", "Armageddon"}}), handlers)["result"]["isError"] == true);
+    CHECK(respond(toolCall(6, "get_spells", {{"school", "air"}, {"spell", "portal"}}), handlers)["result"]["isError"]
+        == true);
 }
 
 TEST_CASE("Mcp get_quests lists set QBits only when asked")

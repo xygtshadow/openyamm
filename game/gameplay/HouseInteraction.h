@@ -197,6 +197,42 @@ int transportWaitFoodPerDay();
 int transportWaitDays(int today, int departureDay);
 std::string transportScheduledTripArgument(uint32_t routeIndex, int departureDay);
 
+// What a house would charge the party now and whom it serves, for a report of a map's houses (the MCP shops tool):
+// nothing is bought, opened or generated. A price is 0 where the house has no such service.
+struct HouseServiceReport
+{
+    struct Training
+    {
+        size_t memberIndex = 0;
+        // The levels the member's experience pays for here, up to the hall's cap (0: none now), the level they end
+        // at and the gold all of them cost.
+        uint32_t levels = 0;
+        uint32_t targetLevel = 0;
+        int64_t price = 0;
+    };
+
+    // The skills the house teaches (canonical names) and the price of each one.
+    std::vector<std::string> skills;
+    int skillPrice = 0;
+    // A tavern: a room for the night, and the packs filled to foodDays days.
+    int roomPrice = 0;
+    int foodPrice = 0;
+    int foodDays = 0;
+    // A training hall: the level it trains to (0: any), and each member's training.
+    bool trainingHall = false;
+    int trainingCap = 0;
+    std::vector<Training> training;
+    // A guild that serves members only: its membership's guild type (GuildMembershipOffer::guildType) and whether the
+    // party has joined.
+    std::optional<uint32_t> membershipGuildType;
+    bool member = false;
+};
+
+HouseServiceReport buildHouseServiceReport(
+    const HouseEntry &houseEntry,
+    const Party &party,
+    const IGameplayWorldRuntime *pWorldRuntime);
+
 std::vector<std::string> buildHouseServiceInfoLines(
     const HouseEntry &houseEntry,
     const Party *pParty,

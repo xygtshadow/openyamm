@@ -13,12 +13,14 @@
 #include "game/gameplay/GameMechanics.h"
 #include "game/gameplay/GameplayRuntimeInterfaces.h"
 #include "game/gameplay/HouseInteraction.h"
+#include "game/gameplay/HouseServiceRuntime.h"
 #include "game/gameplay/MasteryTeacherDialog.h"
 #include "game/gameplay/NpcFollowerTypes.h"
 #include "game/gameplay/ReputationRuntime.h"
 #include "game/gameplay/TrainerDirectory.h"
 #include "game/gameplay/TurnBasedCombatRuntime.h"
 #include "game/items/ItemRuntime.h"
+#include "game/items/PriceCalculator.h"
 #include "game/maps/MapAssetLoader.h"
 #include "game/party/Party.h"
 #include "game/party/SkillData.h"
@@ -225,6 +227,44 @@ Json itemJson(const Party &party, const InventoryItem &item)
     }
 
     json["item_id"] = item.objectDescriptionId;
+
+    // What the item's own popup tells once it is identified: its skill, dice or armour, and what it is worth.
+    if (pDefinition != nullptr && item.identified)
+    {
+        const std::string &kind = pDefinition->equipStat;
+        const int bonus = std::atoi(pDefinition->mod2.c_str());
+
+        if (!pDefinition->skillGroup.empty() && pDefinition->skillGroup != "Misc")
+        {
+            json["skill"] = pDefinition->skillGroup;
+        }
+
+        if (kind.starts_with("Weapon") || kind == "Missile")
+        {
+            if (pDefinition->mod1.find('d') != std::string::npos)
+            {
+                json["damage"] = pDefinition->mod1 + (bonus > 0 ? "+" + std::to_string(bonus) : std::string());
+            }
+        }
+        else if (kind == "Armor" || kind == "Shield" || kind == "Helm" || kind == "Belt" || kind == "Cloak"
+            || kind == "Gauntlets" || kind == "Boots")
+        {
+            const int armor = std::atoi(pDefinition->mod1.c_str()) + bonus;
+
+            if (armor > 0)
+            {
+                json["armor"] = armor;
+            }
+        }
+
+        const int value = PriceCalculator::itemValue(
+            item, *pDefinition, party.standardItemEnchantTable(), party.specialItemEnchantTable());
+
+        if (value > 0)
+        {
+            json["value"] = value;
+        }
+    }
 
     if (item.quantity > 1)
     {
@@ -1322,8 +1362,29 @@ Json houseJson(
 
             // A script's new name wins, as in the house's list of residents.
             const auto renamed = pEventState->npcNameOverrides.find(npcId);
-            people.push_back(trimmedCopy(Engine::localize(
-                renamed != pEventState->npcNameOverrides.end() ? renamed->second : pNpc->name)));
+            Json person = {{"name", trimmedCopy(Engine::localize(
+                renamed != pEventState->npcNameOverrides.end() ? renamed->second : pNpc->name))}};
+            // What their talk offers, as its topic list names it (a script may still hide or change one).
+            const auto topicOverrides = pEventState->npcTopicOverrides.find(npcId);
+            Json topics = Json::array();
+
+            for (const NpcDialogTable::ResolvedTopic &topic : npcs.getTopicsForNpc(
+                     npcId, topicOverrides != pEventState->npcTopicOverrides.end() ? &topicOverrides->second : nullptr))
+            {
+                const std::string title = trimmedCopy(Engine::localize(topic.topic));
+
+                if (!title.empty())
+                {
+                    topics.push_back(title);
+                }
+            }
+
+            if (!topics.empty())
+            {
+                person["topics"] = std::move(topics);
+            }
+
+            people.push_back(std::move(person));
         }
 
         if (!people.empty())
@@ -1912,6 +1973,346 @@ Json trainersJson(const GameSession &session, const Party &party, const IGamepla
 }
 }
 
+// Who sells each guild's membership (NpcDialogTable::GuildMembershipOffer), by guild type.
+struct MembershipSeller
+{
+    std::string name;
+    uint32_t mapId = 0;
+    std::string mapName;
+    uint32_t cost = 0;
+};
+
+std::map<uint32_t, std::vector<MembershipSeller>> membershipSellers(
+    const GameSession &session,
+    const EventRuntimeState *pEventState)
+{
+    const GameDataRepository &data = session.data();
+    const NpcDialogTable &npcs = data.npcDialogTable();
+    std::map<uint32_t, std::vector<MembershipSeller>> sellers;
+
+    for (const NpcEntry &npc : npcs.entries())
+    {
+        const std::unordered_map<uint32_t, uint32_t> *pTopicOverrides = nullptr;
+        uint32_t houseId = npc.houseId;
+
+        if (pEventState != nullptr)
+        {
+            if (const auto overrides = pEventState->npcTopicOverrides.find(npc.id);
+                overrides != pEventState->npcTopicOverrides.end())
+            {
+                pTopicOverrides = &overrides->second;
+            }
+
+            if (const auto moved = pEventState->npcHouseOverrides.find(npc.id);
+                moved != pEventState->npcHouseOverrides.end())
+            {
+                houseId = moved->second;
+            }
+        }
+
+        const HouseEntry *pHouse = data.houseTable().get(houseId);
+
+        // An NPC in no house of a map is not one the party can visit.
+        if (pHouse == nullptr || pHouse->mapId == 0)
+        {
+            continue;
+        }
+
+        for (const NpcDialogTable::ResolvedTopic &topic : npcs.getTopicsForNpc(npc.id, pTopicOverrides))
+        {
+            if (topic.specialKind != NpcTopicEntry::SpecialKind::GuildMembershipOffer)
+            {
+                continue;
+            }
+
+            const std::optional<NpcDialogTable::GuildMembershipOffer> offer =
+                npcs.getGuildMembershipOfferForTopic(topic.id);
+
+            if (!offer)
+            {
+                continue;
+            }
+
+            const MapStatsEntry *pMap = data.mapStats().findById(pHouse->mapId);
+            sellers[offer->guildType].push_back({
+                trimmedCopy(Engine::localize(npc.name)),
+                pHouse->mapId,
+                pMap != nullptr ? Engine::localize(pMap->name) : std::string(),
+                offer->cost,
+            });
+        }
+    }
+
+    return sellers;
+}
+
+// A shop's stock as the party last saw it, with the prices it would pay now. Nothing is generated: a shop the party
+// has not been in since its stock last changed has none to show.
+Json stockJson(
+    const Party &party,
+    const HouseEntry &house,
+    const std::vector<InventoryItem> &stock,
+    int effectiveReputation)
+{
+    Json items = Json::array();
+    const ItemTable *pItemTable = party.itemTable();
+    const StandardItemEnchantTable *pStandardEnchants = party.standardItemEnchantTable();
+    const SpecialItemEnchantTable *pSpecialEnchants = party.specialItemEnchantTable();
+
+    if (pItemTable == nullptr || pStandardEnchants == nullptr || pSpecialEnchants == nullptr)
+    {
+        return items;
+    }
+
+    for (const InventoryItem &item : stock)
+    {
+        if (item.objectDescriptionId == 0)
+        {
+            continue;
+        }
+
+        Json json = itemJson(party, item);
+        json.erase("value");
+        json["price"] = HouseServiceRuntime::buyPrice(
+            party, *pItemTable, *pStandardEnchants, *pSpecialEnchants, house, item, effectiveReputation);
+        items.push_back(std::move(json));
+    }
+
+    return items;
+}
+
+// The houses of the party's map that sell or teach something, with what each charges the party now: the skills taught
+// and their price, a training hall's levels and gold by member, a tavern's room and food, whether a guild wants
+// membership and who sells it, and the stock as last seen.
+Json shopsJson(const GameSession &session, const Party &party, const IGameplayWorldRuntime &worldRuntime)
+{
+    const MapStatsEntry *pEntry = currentMapEntry(session);
+
+    if (pEntry == nullptr)
+    {
+        return Json::array();
+    }
+
+    const GameDataRepository &data = session.data();
+    const int effectiveReputation =
+        effectivePartyReputation(worldRuntime.currentLocationReputation(), worldRuntime.eventRuntimeState());
+    const std::map<uint32_t, std::vector<MembershipSeller>> sellers =
+        membershipSellers(session, worldRuntime.eventRuntimeState());
+    const std::vector<Character> &members = party.members();
+    std::vector<const HouseEntry *> houses;
+
+    for (const auto &[houseId, house] : data.houseTable().entries())
+    {
+        if (house.mapId == uint32_t(pEntry->id) && !isEntranceHouse(house))
+        {
+            houses.push_back(&house);
+        }
+    }
+
+    std::sort(houses.begin(), houses.end(), [](const HouseEntry *pLeft, const HouseEntry *pRight)
+    {
+        return std::tie(pLeft->name, pLeft->id) < std::tie(pRight->name, pRight->id);
+    });
+    Json shops = Json::array();
+
+    for (const HouseEntry *pHouse : houses)
+    {
+        const HouseEntry &house = *pHouse;
+        const HouseServiceReport report = buildHouseServiceReport(house, party, &worldRuntime);
+        Json json = {{"name", Engine::localize(house.name)}, {"type", house.type}};
+        bool sells = false;
+
+        if (!report.skills.empty())
+        {
+            std::vector<std::string> skills;
+
+            for (const std::string &skill : report.skills)
+            {
+                skills.push_back(displaySkillName(skill));
+            }
+
+            json["teaches"] = skills;
+            json["skill_price"] = report.skillPrice;
+            sells = true;
+        }
+
+        if (report.roomPrice > 0 || report.foodPrice > 0)
+        {
+            json["room_price"] = report.roomPrice;
+            json["food_price"] = report.foodPrice;
+            json["food_fills_to_days"] = report.foodDays;
+            sells = true;
+        }
+
+        if (report.trainingHall)
+        {
+            Json training = Json::array();
+
+            for (const HouseServiceReport::Training &plan : report.training)
+            {
+                if (plan.memberIndex >= members.size())
+                {
+                    continue;
+                }
+
+                Json line = {{"member", members[plan.memberIndex].name}};
+
+                if (plan.levels > 0)
+                {
+                    line["to_level"] = plan.targetLevel;
+                    line["price"] = plan.price;
+                }
+                else if (report.trainingCap > 0 && members[plan.memberIndex].level >= uint32_t(report.trainingCap))
+                {
+                    line["note"] = "past what this hall trains";
+                }
+                else
+                {
+                    line["note"] = "not enough experience";
+                }
+
+                training.push_back(std::move(line));
+            }
+
+            json["training"] = std::move(training);
+
+            if (report.trainingCap > 0)
+            {
+                json["trains_to_level"] = report.trainingCap;
+            }
+
+            sells = true;
+        }
+
+        if (report.membershipGuildType)
+        {
+            json["members_only"] = true;
+            json["party_is_member"] = report.member;
+
+            if (!report.member)
+            {
+                Json from = Json::array();
+
+                if (const auto found = sellers.find(*report.membershipGuildType); found != sellers.end())
+                {
+                    // Those on this map; when there is none, the first few anywhere.
+                    const bool anyHere = std::any_of(found->second.begin(), found->second.end(),
+                        [&house](const MembershipSeller &seller) { return seller.mapId == house.mapId; });
+
+                    for (const MembershipSeller &seller : found->second)
+                    {
+                        if ((anyHere && seller.mapId != house.mapId) || from.size() >= 4)
+                        {
+                            continue;
+                        }
+
+                        from.push_back({{"name", seller.name}, {"map", seller.mapName}, {"price", seller.cost}});
+                    }
+                }
+
+                if (!from.empty())
+                {
+                    json["membership_from"] = std::move(from);
+                }
+            }
+        }
+
+        if (const CampaignState::HouseStockState *pStock = party.campaign().houseStockState(house.id))
+        {
+            // Past its refresh time the shop restocks when next entered: what was seen is gone.
+            if (worldRuntime.gameMinutes() < pStock->nextRefreshGameMinutes)
+            {
+                std::vector<InventoryItem> shelves = pStock->standardStock;
+                shelves.insert(shelves.end(), pStock->specialStock.begin(), pStock->specialStock.end());
+                Json stock = stockJson(party, house, shelves, effectiveReputation);
+                Json spellbooks = stockJson(party, house, pStock->spellbookStock, effectiveReputation);
+
+                if (!stock.empty())
+                {
+                    json["stock"] = std::move(stock);
+                    sells = true;
+                }
+
+                if (!spellbooks.empty())
+                {
+                    json["spellbooks"] = std::move(spellbooks);
+                    sells = true;
+                }
+            }
+        }
+
+        if (!sells)
+        {
+            continue;
+        }
+
+        if (house.openHour != house.closeHour)
+        {
+            json["hours"] = std::to_string(house.openHour) + "-" + std::to_string(house.closeHour);
+
+            if (!isHouseOpenAtGameMinute(house, worldRuntime.gameMinutes()))
+            {
+                json["closed_now"] = true;
+            }
+        }
+
+        shops.push_back(std::move(json));
+    }
+
+    return shops;
+}
+
+// Every spell of the magic schools by school, in spellbook order: the mastery its school must have for it, its
+// spell point cost at that mastery, and the members who know it.
+Json spellsJson(const GameSession &session, const Party &party)
+{
+    Json schools = Json::object();
+
+    for (const SpellEntry &spell : session.data().spellTable().entries())
+    {
+        if (spell.id <= 0 || spell.name.empty())
+        {
+            continue;
+        }
+
+        const std::optional<std::string> school = resolveMagicSkillName(uint32_t(spell.id));
+
+        if (!school)
+        {
+            continue;
+        }
+
+        const std::array<int, 4> manaCosts = {
+            spell.normalManaCost, spell.expertManaCost, spell.masterManaCost, spell.grandmasterManaCost};
+        const size_t masteryIndex =
+            size_t(std::clamp(int(spell.requiredMastery), int(SkillMastery::Normal), int(SkillMastery::Grandmaster)))
+            - 1;
+        Json json = {
+            {"name", spell.name},
+            {"needs", masteryDisplayName(SkillMastery(masteryIndex + 1))},
+            {"spell_points", manaCosts[masteryIndex]},
+        };
+        std::vector<std::string> knownBy;
+
+        for (const Character &member : party.members())
+        {
+            if (member.knownSpellIds.contains(uint32_t(spell.id)))
+            {
+                knownBy.push_back(member.name);
+            }
+        }
+
+        if (!knownBy.empty())
+        {
+            json["known_by"] = knownBy;
+        }
+
+        schools[displaySkillName(*school)].push_back(std::move(json));
+    }
+
+    return schools;
+}
+
 nlohmann::json buildMcpGameState(
     const GameSession &session,
     const IGameplayWorldRuntime *pWorldRuntime,
@@ -1953,6 +2354,8 @@ nlohmann::json buildMcpGameState(
         {"quests", questsJson(session, party)},
         {"notes", notesJson(session, party)},
         {"map", currentMapJson(session, party, *pWorldRuntime, pMap)},
+        {"shops", shopsJson(session, party, *pWorldRuntime)},
+        {"spells", spellsJson(session, party)},
     };
     Json trainers = trainersJson(session, party, *pWorldRuntime);
 

@@ -50,18 +50,21 @@ Most answers are compact JSON with empty and default fields left out; arguments 
 | --- | --- | --- |
 | `get_overview` | none | World, ruleset, map, position and facing, date, gold, food, reputation, party spells, followers, a line per member. Start here. |
 | `get_party` | `member` (position counted from 1, as a number or text, or part of a name) | Character sheets: level, experience to the next level and whether they can train, skill points, stats, resistances, every skill with its mastery, the class's cap now and after promotion and what the next mastery needs, learnable skills, promotions ahead, spells, buffs, Lloyd's Beacons, awards. |
-| `get_inventory` | `member` | Equipped items by slot, backpack, shared pouches. |
+| `get_inventory` | `member` | Equipped items by slot, backpack, shared pouches. An identified item also has its skill, damage dice or armour, and value. |
 | `get_quests` | `include_qbits` | Current quests by journal tab (with QBit ids), story chapters reached, objectives and stories finished; optionally every set QBit. |
 | `get_notes` | none | Autonotes by category and map notes. |
-| `get_map` | none | The current map, nearest first with compass direction and distance: houses (hours, people to talk to, coach and boat routes), entrances and exits, fountains/wells/obelisks/shrines, edges, its monsters. |
+| `get_map` | none | The current map, nearest first with compass direction and distance: houses (hours, people to talk to with the topics each offers, coach and boat routes), entrances and exits, fountains/wells/obelisks/shrines, edges, its monsters. |
+| `get_shops` | `house` (part of a name or type) | The map's houses that sell or teach, with this party's prices: skills taught and their price, training by member (level reached, gold) and the hall's level limit, a tavern's room and food, whether a guild is members only and who sells the membership, and the stock and spellbooks of shops the party has been in since they restocked. |
+| `get_spells` | `school`, `spell` (parts of names) | Each magic school's spells: the mastery needed, the spell point cost, who knows it. |
 | `find_trainers` | `skill` (required), `mastery`, `all_continents`, `include_unfound` | Shops that sell the skill and the Expert/Master/Grandmaster trainers with map, price, nearness and the skill level needed, plus how far each member is. Trainers you have not met stay hidden, as in the journal, unless `include_unfound`. |
 | `take_screenshot` | `max_size` (256-3840, default 1280), `png` | The screen as a JPEG (PNG on request). |
 | `list_console_commands` | none | The debug console's commands and which only read. |
 | `run_console_command` | `command` | One debug console line, as if typed; its output. |
 
 Typical sizes (text of the answer) on a level-50 five-member MAW party: overview 0.8 KB, one member's sheet 3 KB (all
-five 15 KB), inventory 16 KB (one member 1.3 KB), quests 0.4 KB, map 0.5-4.5 KB, `find_trainers` about 1 KB, a
-1280x720 JPEG screenshot 70-175 KB.
+five 15 KB), inventory 16 KB (one member 1.3 KB), quests 0.4 KB, map 0.5-6 KB, `find_trainers` about 1 KB, a
+1280x720 JPEG screenshot 70-175 KB. `get_shops` is about 4 KB for a town with one shop's stock seen, and
+`get_spells` 7 KB for every school (0.7 KB for one).
 
 ## Control
 
@@ -99,12 +102,14 @@ game day and time, and when it was written.
   commands (`takeCommands`) the main thread answers; one not taken within two seconds is answered as "not drawing".
   Screenshots are scaled and encoded (JPEG through FFmpeg, else PNG) on the waiting call's thread.
 - `game/mcp/McpGameState.*`: builds the state, one JSON key per state tool (`overview`, `party`, `inventory`, `quests`,
-  `notes`, `map`, `trainers`).
+  `notes`, `map`, `shops`, `spells`, `trainers`). House prices come from `buildHouseServiceReport`
+  (`game/gameplay/HouseInteraction.*`), which prices as the house's own menu does.
 - `game/mcp/McpProtocol.*`: JSON-RPC and MCP (initialize, ping, tools/list, tools/call), the tool list with its
   descriptions and the server instructions, and the arguments' filtering. No game or network code.
 - Adding a state tool: put its key into `buildMcpGameState`, add a `ToolDefinition` to `Tools` in `McpProtocol.cpp`
   (description, `ToolKind::State`, the key, the argument schema), narrow its answer by its arguments in
   `McpProtocol.cpp` if it has any, and extend `tests/McpProtocolTests.cpp` (it checks the tool list too).
 - Tests: `./build/tests/openyamm_unit_tests --test-case='*Mcp*'`. Live: run the game with `OPENYAMM_MCP_PORT` and call
-  it with `curl -s -X POST http://127.0.0.1:39393/mcp -H 'Content-Type: application/json' --data-binary
+  it with `tools/mcp_call.sh get_overview` (`tools/mcp_call.sh get_party '{"member":2}'`; `--image shot.jpg
+  take_screenshot` saves the picture), or by hand with `curl -s -X POST http://127.0.0.1:39393/mcp -H 'Content-Type: application/json' --data-binary
   '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_overview","arguments":{}}}'`.

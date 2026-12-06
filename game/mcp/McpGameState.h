@@ -23,6 +23,9 @@ struct MapAssetInfo;
 //                every set QBit
 //   notes        autonotes by category and the map notes
 //   map          the map the party is on: its houses, entrances, exits, edges, coach and boat routes, sites, monsters
+//   shops        the houses of the map that sell or teach, with their prices for this party, a guild's membership
+//                and who sells it, and stock the party has seen
+//   spells       every magic school's spells: the mastery each needs, its cost and who knows it
 //   trainers     per skill: where each mastery is taught, the shops that sell it, and how far each member is
 //
 // Names are the ones the game shows (in the game's language). Main thread only: it reads the map's live party. pMap is

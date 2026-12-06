@@ -930,18 +930,11 @@ struct TrainingToMaxPlan
     int64_t price = 0;
 };
 
-TrainingToMaxPlan trainingToMaxPlan(const HouseEntry &houseEntry, const Party &party, int trainingCap,
-    int effectiveReputation)
+TrainingToMaxPlan trainingToMaxPlan(const HouseEntry &houseEntry, const Party &party, const Character &member,
+    int trainingCap, int effectiveReputation)
 {
     TrainingToMaxPlan plan;
-    const Character *pMember = party.activeMember();
-
-    if (pMember == nullptr)
-    {
-        return plan;
-    }
-
-    Character trainee = *pMember;
+    Character trainee = member;
     const Character *pMerchant = partyMerchantMember(&party);
 
     while ((trainingCap <= 0 || trainee.level < static_cast<uint32_t>(trainingCap))
@@ -957,6 +950,15 @@ TrainingToMaxPlan trainingToMaxPlan(const HouseEntry &houseEntry, const Party &p
 
     plan.targetLevel = trainee.level;
     return plan;
+}
+
+TrainingToMaxPlan trainingToMaxPlan(const HouseEntry &houseEntry, const Party &party, int trainingCap,
+    int effectiveReputation)
+{
+    const Character *pMember = party.activeMember();
+    return pMember != nullptr
+        ? trainingToMaxPlan(houseEntry, party, *pMember, trainingCap, effectiveReputation)
+        : TrainingToMaxPlan{};
 }
 
 std::optional<uint64_t> trainingExperienceShortfall(const Party &party, const Character &member)
@@ -1340,6 +1342,66 @@ int transportWaitDays(int today, int departureDay)
 std::string transportScheduledTripArgument(uint32_t routeIndex, int departureDay)
 {
     return std::to_string(routeIndex) + ":" + std::to_string(departureDay);
+}
+
+HouseServiceReport buildHouseServiceReport(
+    const HouseEntry &houseEntry,
+    const Party &party,
+    const IGameplayWorldRuntime *pWorldRuntime)
+{
+    HouseServiceReport report;
+    const HouseServiceType serviceType = resolveHouseServiceType(houseEntry);
+    const int effectiveReputation = effectiveReputationForWorld(pWorldRuntime);
+
+    if (houseEntry.serviceCanLearnSkills)
+    {
+        std::unordered_set<std::string> seenSkills;
+        std::vector<std::string> offeredSkills = houseEntry.offeredSkills;
+        const std::vector<std::string> extraSkills = party.rules().skills.extraHouseSkills(houseEntry.type);
+        offeredSkills.insert(offeredSkills.end(), extraSkills.begin(), extraSkills.end());
+
+        for (const std::string &offeredSkill : offeredSkills)
+        {
+            const std::string canonicalSkill = canonicalSkillName(offeredSkill);
+
+            if (!canonicalSkill.empty() && seenSkills.insert(canonicalSkill).second)
+            {
+                report.skills.push_back(canonicalSkill);
+            }
+        }
+
+        if (!report.skills.empty())
+        {
+            report.skillPrice = skillLearningCost(
+                houseEntry, &party, serviceType == HouseServiceType::Guild, effectiveReputation);
+        }
+    }
+
+    if (serviceType == HouseServiceType::Tavern)
+    {
+        const Character *pMerchant = partyMerchantMember(&party);
+        report.roomPrice = PriceCalculator::tavernRoomPrice(pMerchant, houseEntry, effectiveReputation);
+        report.foodPrice = PriceCalculator::tavernFoodPrice(pMerchant, houseEntry, effectiveReputation);
+        report.foodDays = tavernFoodTarget(houseEntry);
+    }
+
+    if (serviceType == HouseServiceType::TrainingHall)
+    {
+        report.trainingHall = true;
+        report.trainingCap = party.rules().experience.trainingLevelCap(houseEntry.trainingMaxLevel);
+        const std::vector<Character> &members = party.members();
+
+        for (size_t memberIndex = 0; memberIndex < members.size(); ++memberIndex)
+        {
+            const TrainingToMaxPlan plan =
+                trainingToMaxPlan(houseEntry, party, members[memberIndex], report.trainingCap, effectiveReputation);
+            report.training.push_back({memberIndex, plan.levels, plan.targetLevel, plan.price});
+        }
+    }
+
+    report.membershipGuildType = requiredGuildMembershipType(houseEntry);
+    report.member = hasGuildMembership(houseEntry, &party, pWorldRuntime);
+    return report;
 }
 
 std::vector<HouseActionOption> buildHouseActionOptions(

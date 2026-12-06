@@ -40,7 +40,9 @@ constexpr const char *ServerInstructionsIntro =
     "per member). Then, by question: what to do next -> get_quests (open quests, story chapters) and get_notes; "
     "where something is on this map (temple, trainer's house, dungeon entrance, coach) -> get_map; a member's "
     "skills, what their class can reach and what each promotion adds -> get_party (member narrows it); where a skill "
-    "or mastery is taught and who in the party is ready for it -> find_trainers; gear and items -> get_inventory; "
+    "or mastery is taught and who in the party is ready for it -> find_trainers; what this town's shops, guilds, "
+    "taverns and training hall charge, and who sells a guild's membership -> get_shops; what mastery a spell needs "
+    "-> get_spells; gear and items -> get_inventory; "
     "the screen itself -> take_screenshot. Every call reads the game as it is at that moment, so call again rather "
     "than trusting an earlier answer. Maps are named by display name and by asset file (oute3.odm); quests carry "
     "their QBit id, which walkthroughs and the MMMerge data use too. Positions are map units: x grows east, y grows "
@@ -86,7 +88,7 @@ constexpr const char *MemberArgumentSchema = R"({
     "additionalProperties":false
 })";
 
-constexpr std::array<ToolDefinition, 10> Tools = {{
+constexpr std::array<ToolDefinition, 12> Tools = {{
     {
         "get_overview",
         "Where the party is and how it stands: world and ruleset, map (name and file), position (x grows east, y "
@@ -115,7 +117,8 @@ constexpr std::array<ToolDefinition, 10> Tools = {{
         "get_inventory",
         "What the party carries: each member's equipped items by slot and backpack items, and the shared pouches "
         "(quest items, crafting, alchemy, loot). Items are named as the game shows them, so an unidentified item "
-        "shows its unidentified name.",
+        "shows its unidentified name; an identified one also has its skill, its damage dice or armour, and its "
+        "value in gold before any shop's price.",
         ToolKind::State,
         "inventory",
         MemberArgumentSchema,
@@ -152,13 +155,59 @@ constexpr std::array<ToolDefinition, 10> Tools = {{
         "get_map",
         "The map the party is on, with directions from the party (dir is a compass direction, dist map units; an "
         "outdoor map is 65536 across): houses (shops, guilds, temples, taverns, training halls, stables and boats "
-        "with their routes, days and fare; opening hours; the people inside to talk to besides the owner), "
+        "with their routes, days and fare; opening hours; the people inside to talk to besides the owner, each with "
+        "the topics their talk offers, such as a quest or a guild's membership), "
         "entrances and exits (dungeons, castles, ways out), sites (fountains, wells, obelisks, shrines; their effect "
         "once the journal knows it), where each edge of an outdoor map leads, and the monsters the map is known for. "
         "Nearest first.",
         ToolKind::State,
         "map",
         NoArgumentsSchema,
+    },
+    {
+        "get_shops",
+        "What the houses of the party's map sell and what they charge this party now: the skills a shop or guild "
+        "teaches (teaches, skill_price for each one), a training hall's training by member (the level their "
+        "experience pays for there and the gold, and trains_to_level when the hall has a limit), a tavern's room and "
+        "food, whether a guild serves members only, whether the party is one and, when not, who sells the membership "
+        "and for how much (membership_from), and a shop's stock and a guild's spellbooks with prices, which are "
+        "listed only while the party has seen them: enter the shop once after it restocks. Prices already count the "
+        "party's Merchant skill and its reputation here. house narrows it to one house.",
+        ToolKind::State,
+        "shops",
+        R"({
+            "type":"object",
+            "properties":{
+                "house":{
+                    "type":"string",
+                    "description":"Only houses whose name or type contains this (any case), such as \"guild\"."
+                }
+            },
+            "additionalProperties":false
+        })",
+    },
+    {
+        "get_spells",
+        "The spells of each magic school in spellbook order: the mastery of the school a caster needs for the spell "
+        "(needs), its spell point cost at that mastery, and the members who know it (known_by). For questions like "
+        "when a member can cast Fly or Town Portal: compare needs with the masteries get_party says their class can "
+        "reach. Name a school to keep the answer short.",
+        ToolKind::State,
+        "spells",
+        R"({
+            "type":"object",
+            "properties":{
+                "school":{
+                    "type":"string",
+                    "description":"Only schools whose name contains this (any case), such as \"water\"."
+                },
+                "spell":{
+                    "type":"string",
+                    "description":"Only spells whose name contains this (any case), such as \"portal\"."
+                }
+            },
+            "additionalProperties":false
+        })",
     },
     {
         "find_trainers",
@@ -642,6 +691,76 @@ Json callStateTool(const ToolDefinition &tool, const Json &arguments, const McpG
         if (pMembers != nullptr && !filterMembers(*pMembers, memberArgument))
         {
             return toolTextResult("No party member matches \"" + memberArgument + "\".", true);
+        }
+    }
+
+    if (toolName == "get_shops")
+    {
+        const std::string wanted = lowerCopy(stringArgument(arguments, "house"));
+
+        if (!wanted.empty() && section.is_array())
+        {
+            Json kept = Json::array();
+
+            for (const Json &shop : section)
+            {
+                if (lowerCopy(shop.value("name", std::string())).find(wanted) != std::string::npos
+                    || lowerCopy(shop.value("type", std::string())).find(wanted) != std::string::npos)
+                {
+                    kept.push_back(shop);
+                }
+            }
+
+            if (kept.empty())
+            {
+                return toolTextResult(
+                    "No house on this map that sells or teaches matches \"" + stringArgument(arguments, "house")
+                        + "\".",
+                    true);
+            }
+
+            section = std::move(kept);
+        }
+    }
+
+    if (toolName == "get_spells" && section.is_object())
+    {
+        const std::string school = lowerCopy(stringArgument(arguments, "school"));
+        const std::string spell = lowerCopy(stringArgument(arguments, "spell"));
+
+        if (!school.empty() || !spell.empty())
+        {
+            Json kept = Json::object();
+
+            for (Json::const_iterator it = section.begin(); it != section.end(); ++it)
+            {
+                if (!school.empty() && lowerCopy(it.key()).find(school) == std::string::npos)
+                {
+                    continue;
+                }
+
+                Json spells = Json::array();
+
+                for (const Json &entry : it.value())
+                {
+                    if (spell.empty() || lowerCopy(entry.value("name", std::string())).find(spell) != std::string::npos)
+                    {
+                        spells.push_back(entry);
+                    }
+                }
+
+                if (!spells.empty())
+                {
+                    kept[it.key()] = std::move(spells);
+                }
+            }
+
+            if (kept.empty())
+            {
+                return toolTextResult("No spell matches. Schools: " + joinedKeys(section) + ".", true);
+            }
+
+            section = std::move(kept);
         }
     }
 
