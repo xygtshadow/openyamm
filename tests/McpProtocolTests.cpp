@@ -216,6 +216,26 @@ TEST_CASE("Mcp member argument filters the party and the inventory")
     CHECK(nobody["result"]["isError"] == true);
 }
 
+TEST_CASE("Mcp member argument takes a position as a number and never falls back to everyone")
+{
+    const McpGameHandlers handlers = freshStateHandlers();
+    const Json second = Json::parse(resultText(respond(toolCall(1, "get_inventory", {{"member", 2}}), handlers)));
+    REQUIRE(second["members"].size() == 1);
+    CHECK(second["members"][0]["name"] == "Serena");
+    CHECK_FALSE(second.contains("pouches"));
+
+    const Json first = Json::parse(resultText(respond(toolCall(2, "get_party", {{"member", 1}}), handlers)));
+    REQUIRE(first.size() == 1);
+    CHECK(first[0]["name"] == "Zoltan");
+
+    // Positions count from 1: there is no member 0, and none past the party.
+    CHECK(respond(toolCall(3, "get_inventory", {{"member", 0}}), handlers)["result"]["isError"] == true);
+    CHECK(respond(toolCall(4, "get_party", {{"member", 3}}), handlers)["result"]["isError"] == true);
+    CHECK(respond(toolCall(5, "get_party", {{"member", -1}}), handlers)["result"]["isError"] == true);
+    CHECK(respond(toolCall(6, "get_party", {{"member", true}}), handlers)["result"]["isError"] == true);
+    CHECK(respond(toolCall(7, "get_inventory", {{"member", 1.5}}), handlers)["result"]["isError"] == true);
+}
+
 TEST_CASE("Mcp get_quests lists set QBits only when asked")
 {
     const McpGameHandlers handlers = freshStateHandlers();

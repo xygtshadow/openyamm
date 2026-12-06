@@ -586,7 +586,7 @@ bool DebugConsole::dispatchCommand(const std::string &commandLine, bool reportSu
     const CommandDefinition &command = commandIt->second;
     const bool readOnly = commandReadOnly(command, context.args);
 
-    if (result.success && !readOnly && m_commandObserver)
+    if (result.success && !readOnly && !command.menuAction && m_commandObserver)
     {
         m_commandObserver(command);
     }

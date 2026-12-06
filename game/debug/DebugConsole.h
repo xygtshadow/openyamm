@@ -55,6 +55,9 @@ public:
         // For a command that also changes the game: whether these arguments only read or show things
         // (qbit dump, gold get).
         std::function<bool(const std::vector<std::string> &args)> readOnlyWith;
+        // Changes the game only as its menus do (savegame, loadgame): from outside it still needs changes allowed,
+        // but running it does not mark the playthrough as assisted.
+        bool menuAction = false;
     };
 
     // Told of every successful command that could change the game: not read-only by readOnly or readOnlyWith

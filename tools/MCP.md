@@ -49,7 +49,7 @@ Most answers are compact JSON with empty and default fields left out; arguments 
 | Tool | Arguments | What it answers |
 | --- | --- | --- |
 | `get_overview` | none | World, ruleset, map, position and facing, date, gold, food, reputation, party spells, followers, a line per member. Start here. |
-| `get_party` | `member` (position or part of a name) | Character sheets: level, experience to the next level and whether they can train, skill points, stats, resistances, every skill with its mastery, the class's cap now and after promotion and what the next mastery needs, learnable skills, promotions ahead, spells, buffs, Lloyd's Beacons, awards. |
+| `get_party` | `member` (position counted from 1, as a number or text, or part of a name) | Character sheets: level, experience to the next level and whether they can train, skill points, stats, resistances, every skill with its mastery, the class's cap now and after promotion and what the next mastery needs, learnable skills, promotions ahead, spells, buffs, Lloyd's Beacons, awards. |
 | `get_inventory` | `member` | Equipped items by slot, backpack, shared pouches. |
 | `get_quests` | `include_qbits` | Current quests by journal tab (with QBit ids), story chapters reached, objectives and stories finished; optionally every set QBit. |
 | `get_notes` | none | Autonotes by category and map notes. |
@@ -69,6 +69,11 @@ Without control (the default) `run_console_command` runs only commands that read
 `qbit dump`, `gold get`, ...; `list_console_commands` marks them) and refuses a line with any other command before
 running any of it. With control on, every command runs, and like typed console commands they mark the playthrough as
 assisted. Co-op's console rules apply as they do to the console.
+
+Saving and loading need control but leave no mark, as they do nothing the game's menus do not: `savegame <name>`
+writes `saves/<name>.oysav`, `loadgame <name>` loads it (from the main menu too, where the state tools still answer
+that no game is loaded), and `saves`, which only reads, lists the folder newest first with each save's name, map,
+game day and time, and when it was written.
 
 ## Limits and gotchas
 

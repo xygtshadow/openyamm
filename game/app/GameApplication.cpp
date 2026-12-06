@@ -3113,6 +3113,15 @@ void GameApplication::configureDebugConsoleStyle()
     pColors[ImGuiCol_CheckMark] = ImVec4(0.82f, 0.67f, 0.34f, 1.0f);
 }
 
+namespace
+{
+// A name the savegame and loadgame commands take: one file of the saves folder, not a path out of it.
+bool isSaveFileStem(const std::string &name)
+{
+    return !name.empty() && name != "." && name != ".." && name.find_first_of("/\\:") == std::string::npos;
+}
+}
+
 void GameApplication::registerDebugConsoleCommands()
 {
     if (m_debugConsoleCommandsRegistered)
@@ -4463,10 +4472,121 @@ void GameApplication::registerDebugConsoleCommands()
             {
                 return commandResult(false, "Usage: savegame <name>");
             }
+            if (!isSaveFileStem(context.args[0]))
+            {
+                return commandResult(false, "A save's name is a file name: no folders in it.");
+            }
             const std::filesystem::path path = std::filesystem::path("saves") / (context.args[0] + ".oysav");
             const bool saved = quickSaveToPath(path, context.args[0]);
             return commandResult(saved, saved ? "Saved " + path.string() : "Not saved (see the status bar)");
-        }});
+        },
+        .menuAction = true});
+
+    m_debugConsole.registerCommand({
+        .name = "saves",
+        .description = "List the saves folder, newest first: the name loadgame takes, the save's own name, its map, "
+            "the game's day and time of day, and when it was written.",
+        .usage = "saves",
+        .callback = [commandResult](const DebugConsole::CommandContext &context)
+        {
+            if (!context.args.empty())
+            {
+                return commandResult(false, "Usage: saves");
+            }
+
+            std::error_code error;
+            std::vector<std::filesystem::directory_entry> entries;
+
+            for (const std::filesystem::directory_entry &entry : std::filesystem::directory_iterator("saves", error))
+            {
+                std::error_code entryError;
+
+                if (entry.is_regular_file(entryError) && toLowerCopy(entry.path().extension().string()) == ".oysav")
+                {
+                    entries.push_back(entry);
+                }
+            }
+
+            std::sort(entries.begin(), entries.end(),
+                [](const std::filesystem::directory_entry &left, const std::filesystem::directory_entry &right)
+                {
+                    std::error_code leftError;
+                    std::error_code rightError;
+                    return left.last_write_time(leftError) > right.last_write_time(rightError);
+                });
+
+            std::string text;
+
+            for (const std::filesystem::directory_entry &entry : entries)
+            {
+                std::string line = entry.path().stem().string();
+                std::string summaryError;
+
+                if (const std::optional<GameSaveSummary> summary =
+                        loadGameSaveSummaryFromPath(entry.path(), summaryError))
+                {
+                    const int totalMinutes = int(std::floor(std::max(0.0f, summary->savedGameMinutes)));
+                    char clock[8] = {};
+                    std::snprintf(clock, sizeof(clock), "%02d:%02d", totalMinutes / 60 % 24, totalMinutes % 60);
+                    line += " | " + (summary->saveName.empty() ? std::string("-") : summary->saveName)
+                        + " | " + summary->mapFileName
+                        + " | day " + std::to_string(totalMinutes / (24 * 60) + 1) + " " + clock;
+                }
+                else
+                {
+                    line += " | unreadable: " + summaryError;
+                }
+
+                std::error_code timeError;
+                const std::filesystem::file_time_type written = entry.last_write_time(timeError);
+
+                if (!timeError)
+                {
+                    const std::time_t timestamp = std::chrono::system_clock::to_time_t(
+                        std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+                            std::chrono::file_clock::to_sys(written)));
+
+                    if (const std::tm *pLocal = std::localtime(&timestamp))
+                    {
+                        std::ostringstream formatted;
+                        formatted << std::put_time(pLocal, "%Y-%m-%d %H:%M");
+                        line += " | written " + formatted.str();
+                    }
+                }
+
+                text += (text.empty() ? "" : "\n") + line;
+            }
+
+            return commandResult(true, text.empty() ? "No saves." : text);
+        },
+        .readOnly = true});
+
+    m_debugConsole.registerCommand({
+        .name = "loadgame",
+        .description = "Loads a save by its file name (saves/<name>.oysav; `saves` lists them), from the main menu "
+            "too. What was not saved in the game being played is lost.",
+        .usage = "loadgame <name>",
+        .callback = [this, commandResult](const DebugConsole::CommandContext &context)
+        {
+            if (context.args.size() != 1)
+            {
+                return commandResult(false, "Usage: loadgame <name>");
+            }
+            if (!isSaveFileStem(context.args[0]))
+            {
+                return commandResult(false, "A save's name is a file name: no folders in it.");
+            }
+            const std::filesystem::path path = std::filesystem::path("saves") / (context.args[0] + ".oysav");
+            std::error_code error;
+
+            if (!std::filesystem::is_regular_file(path, error))
+            {
+                return commandResult(false, "No save " + path.string() + " (`saves` lists them).");
+            }
+            const bool loaded = loadSessionFromPath(path);
+            return commandResult(loaded, loaded ? "Loaded " + path.string() : "Not loaded (see the status bar)");
+        },
+        .menuAction = true});
 
     m_debugConsole.registerCommand({
         .name = "mods",

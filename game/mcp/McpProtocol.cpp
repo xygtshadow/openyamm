@@ -79,8 +79,8 @@ constexpr const char *MemberArgumentSchema = R"({
     "type":"object",
     "properties":{
         "member":{
-            "type":"string",
-            "description":"One party member: the 1-based position (\"1\") or part of the name. Omit for everyone."
+            "type":["string","integer"],
+            "description":"One member: the position counted from 1 (1 or \"1\") or part of the name. Omit for all."
         }
     },
     "additionalProperties":false
@@ -599,7 +599,19 @@ Json callStateTool(const ToolDefinition &tool, const Json &arguments, const McpG
 
     Json section = *sectionIt;
     const std::string_view toolName = tool.pName;
-    const std::string memberArgument = stringArgument(arguments, "member");
+    std::string memberArgument = stringArgument(arguments, "member");
+
+    // A position may come as a number. Anything else that is not text names nobody: not the whole party.
+    if (arguments.contains("member") && !arguments["member"].is_string())
+    {
+        if (!arguments["member"].is_number_integer())
+        {
+            return toolTextResult(
+                "\"member\" is a position counted from 1 or part of a name; leave it out for everyone.", true);
+        }
+
+        memberArgument = std::to_string(arguments["member"].get<int64_t>());
+    }
 
     if (toolName == "find_trainers")
     {
@@ -775,8 +787,10 @@ Json toolList(bool controlAllowed)
         if (tool.kind == ToolKind::RunConsoleCommand)
         {
             description += controlAllowed
-                ? " Control is ON in this game: commands that change it (gold add, item give, tp, goto, qbit set, "
-                  "savegame) run too, and mark the playthrough as assisted. Use them only when the player asks."
+                ? " Control is ON in this game: commands that change it (gold add, item give, tp, goto, qbit set) "
+                  "run too, and mark the playthrough as assisted; savegame and loadgame run without that mark, as "
+                  "the game's own menus do (saves lists what there is to load, and loadgame works from the main "
+                  "menu). Use them only when the player asks."
                 : " Control is OFF in this game: only commands that read or show things run (loc, map, help, qbit "
                   "dump, gold get); one that would change the game is refused. The player can allow control with "
                   "[mcp] allow_control = true in settings.ini or OPENYAMM_MCP_CONTROL=1.";
