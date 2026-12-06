@@ -2456,6 +2456,33 @@ std::optional<GameSettings> parseGameSettingsDocument(const IniDocument &documen
             settings.pinInboxPath = path;
         }
     }
+    if (const std::optional<std::string> value = getIniValue(document, "mcp", "enabled"))
+    {
+        bool parsed = settings.mcpEnabled;
+
+        if (parseBoolValue(*value, parsed))
+        {
+            settings.mcpEnabled = parsed;
+        }
+    }
+    if (const std::optional<std::string> value = getIniValue(document, "mcp", "port"))
+    {
+        int parsed = settings.mcpPort;
+
+        if (parseIntValue(*value, parsed) && parsed >= 1024 && parsed <= 65535)
+        {
+            settings.mcpPort = parsed;
+        }
+    }
+    if (const std::optional<std::string> value = getIniValue(document, "mcp", "allow_control"))
+    {
+        bool parsed = settings.mcpAllowControl;
+
+        if (parseBoolValue(*value, parsed))
+        {
+            settings.mcpAllowControl = parsed;
+        }
+    }
     if (const std::optional<std::string> value = getIniValue(document, "debug", "solo_hud"))
     {
         bool parsed = settings.soloHudPreview;
@@ -2907,6 +2934,10 @@ std::vector<SettingsEntry> serializeGameSettings(const GameSettings &settings)
     serializer.add("actor_models", boolValue(settings.actorModels));
     serializer.add("view_model_path", settings.viewModelPath);
     serializer.add("pin_inbox_path", settings.pinInboxPath);
+    serializer.section("mcp");
+    serializer.add("enabled", boolValue(settings.mcpEnabled));
+    serializer.add("port", settings.mcpPort);
+    serializer.add("allow_control", boolValue(settings.mcpAllowControl));
     return serializer.takeEntries();
 }
 

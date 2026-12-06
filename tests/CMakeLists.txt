@@ -567,6 +567,12 @@ if (UNIX AND NOT APPLE)
     )
 endif()
 
+# The MCP server's protocol side (game/mcp/McpProtocol.h): pure, no game or network code.
+if (OPENYAMM_MCP_SERVER)
+    target_sources(openyamm_unit_tests PRIVATE McpProtocolTests.cpp ../game/mcp/McpProtocol.cpp)
+    target_link_libraries(openyamm_unit_tests PRIVATE openyamm_mcp_deps)
+endif()
+
 add_test(NAME openyamm_unit_tests COMMAND openyamm_unit_tests)
 
 add_executable(openyamm_runtime_tests

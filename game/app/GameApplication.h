@@ -1,6 +1,9 @@
 #pragma once
 
 #include "game/app/AppMode.h"
+#if defined(OPENYAMM_MCP_SERVER)
+#include "game/mcp/McpServer.h"
+#endif
 #include "game/render/ActorModelPreview.h"
 #include "game/render/FirstPersonViewModel.h"
 #include "game/render/CinematicGrading.h"
@@ -222,6 +225,10 @@ private:
     static std::string statisticsDifficulty(const RulesetSelection &ruleset);
     // The playthrough statistics' frame: the place, new members, the map entered and the real time played.
     void updatePlaythroughStatistics(float realDeltaSeconds, bool gameplayLoaded);
+    // The MCP game server's frame (game/mcp/McpServer.h): starts it once when it is asked for, runs the commands its
+    // tool calls wait on and answers them with the game as it is now. A frame that draws nothing (drawing false)
+    // publishes the state but runs no command.
+    void updateMcpServer(bool drawing);
     void synchronizeSessionFromRuntime();
     void synchronizeActiveReputationToParty();
     bool loadCurrentSessionMap(
@@ -437,6 +444,11 @@ private:
     // The mods folder as read at the start and the named mods that are on (the `mods` console command).
     NamedModCatalog m_namedModCatalog;
     std::string m_playthroughStatisticsMap;
+#if defined(OPENYAMM_MCP_SERVER)
+    std::unique_ptr<McpServer> m_pMcpServer;
+    // The start was tried (it is tried once: a taken port stays taken).
+    bool m_mcpServerStartTried = false;
+#endif
     uint64_t m_playthroughStatisticsRoster = 0;
     uint64_t m_lastPlayerInputTicks = 0;
     ActorBehaviorCatalog m_actorBehaviorCatalog;

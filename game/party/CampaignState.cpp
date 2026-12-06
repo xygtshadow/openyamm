@@ -111,6 +111,11 @@ bool CampaignState::hasQuestBit(uint32_t questBitId) const
     return questBitId != 0 && m_questBits.contains(questBitId);
 }
 
+const std::unordered_set<uint32_t> &CampaignState::questBits() const
+{
+    return m_questBits;
+}
+
 void CampaignState::setQuestBit(uint32_t questBitId, bool value)
 {
     if (questBitId == 0)

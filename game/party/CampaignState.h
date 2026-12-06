@@ -102,6 +102,8 @@ public:
     // Counts up with every quest bit that changes and every restore or reset; dialogue eligibility caches read it
     // through Party::dialogueEligibilityRevision.
     uint64_t questRevision() const;
+    // Every quest bit that is set.
+    const std::unordered_set<uint32_t> &questBits() const;
     bool hasAutonote(uint32_t autonoteId) const;
     void setAutonote(uint32_t autonoteId, bool value);
     const std::unordered_map<uint32_t, int32_t> &historyEventTimes(uint32_t continentId) const;

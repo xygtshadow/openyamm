@@ -5872,6 +5872,11 @@ size_t Party::hiredNpcFollowerCount() const
     return m_hiredNpcFollowers.size();
 }
 
+const std::vector<HiredNpcFollower> &Party::hiredNpcFollowers() const
+{
+    return m_hiredNpcFollowers;
+}
+
 void Party::setHiredNpcFollowerAbilityUsedDay(uint32_t npcId, uint32_t day)
 {
     for (HiredNpcFollower &follower : m_hiredNpcFollowers)

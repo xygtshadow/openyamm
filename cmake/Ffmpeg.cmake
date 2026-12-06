@@ -56,6 +56,11 @@ function(openyamm_configure_ffmpeg)
         --enable-parser=mpegaudio
     )
 
+    # The MCP game server's take_screenshot sends JPEG (game/mcp/McpServer.cpp); without the encoder it sends PNG.
+    if (OPENYAMM_MCP_SERVER)
+        list(APPEND openyammFfmpegConfigureArgs --enable-encoder=mjpeg)
+    endif()
+
     if (ANDROID)
         if (CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
             set(openyammFfmpegArch "aarch64")

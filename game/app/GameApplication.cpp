@@ -14,6 +14,9 @@
 #include "game/StringUtils.h"
 #include "game/app/ProfilingControl.h"
 #include "game/debug/ExitPose.h"
+#if defined(OPENYAMM_MCP_SERVER)
+#include "game/mcp/McpGameState.h"
+#endif
 #include "game/debug/GameplayDebugTrace.h"
 #include "game/debug/MawTestParties.h"
 #include "game/debug/PinInbox.h"
@@ -3037,7 +3040,12 @@ GameApplication::GameApplication(const Engine::ApplicationConfig &config)
     , m_lastFrameWidth(config.windowWidth)
     , m_lastFrameHeight(config.windowHeight)
 {
-    m_engineApplication.setUndrawnFrameCallback([this](float deltaSeconds) { advanceUndrawnFrame(deltaSeconds); });
+    m_engineApplication.setUndrawnFrameCallback(
+        [this](float deltaSeconds)
+        {
+            advanceUndrawnFrame(deltaSeconds);
+            updateMcpServer(false);
+        });
     m_gameSession.setCinematicStartedCallback(
         [this](const std::string &id) { m_pCoopSession->hostPresentation(Coop::PresentationCinematic, id); });
     m_outdoorGameView.setWorldPostProcessing(&m_cinematicGrading);
@@ -11502,6 +11510,9 @@ void GameApplication::shutdownApplication()
         std::cout << "Exit pose: " << message << std::endl;
     }
 
+#if defined(OPENYAMM_MCP_SERVER)
+    m_pMcpServer.reset();
+#endif
     m_gameSession.playthroughStatistics().endPlaythrough();
     setGameplayProfilingEnabled(false);
     m_screenManager.setActiveScreen(nullptr);
@@ -12761,6 +12772,123 @@ std::string GameApplication::worldIdOfMap(const std::string &mapFileName)
 std::string GameApplication::statisticsDifficulty(const RulesetSelection &ruleset)
 {
     return ruleset.isStandard() ? std::string() : std::string(rulesetDifficultyId(ruleset.options.difficulty));
+}
+
+void GameApplication::updateMcpServer(bool drawing)
+{
+#if defined(OPENYAMM_MCP_SERVER)
+    if (!m_mcpServerStartTried)
+    {
+        m_mcpServerStartTried = true;
+        int port = m_settings.mcpPort;
+        bool enabled = m_settings.mcpEnabled;
+        bool controlAllowed = m_settings.mcpAllowControl;
+
+        if (const char *pPort = std::getenv("OPENYAMM_MCP_PORT"); pPort != nullptr && *pPort != '\0')
+        {
+            const int parsed = std::atoi(pPort);
+            port = parsed >= 1024 && parsed <= 65535 ? parsed : McpServer::DefaultPort;
+            enabled = true;
+        }
+
+        if (const char *pControl = std::getenv("OPENYAMM_MCP_CONTROL"); pControl != nullptr && *pControl != '\0')
+        {
+            const std::string control = toLowerCopy(pControl);
+            controlAllowed = control == "1" || control == "true" || control == "yes" || control == "on";
+        }
+
+        if (enabled)
+        {
+            m_pMcpServer = std::make_unique<McpServer>();
+            m_pMcpServer->setControlAllowed(controlAllowed);
+            std::string error;
+
+            if (m_pMcpServer->start(port, error))
+            {
+                std::cout << "MCP game server: http://127.0.0.1:" << port << "/mcp (control "
+                          << (controlAllowed ? "allowed" : "off: read-only console commands only") << ")"
+                          << std::endl;
+                // The console tools need the console's commands, also when the console itself is off.
+                registerDebugConsoleCommands();
+                publishMcpConsoleCommands(*m_pMcpServer, m_debugConsole);
+            }
+            else
+            {
+                std::cerr << "MCP game server not started: " << error << std::endl;
+                m_pMcpServer.reset();
+            }
+        }
+    }
+
+    if (m_pMcpServer == nullptr)
+    {
+        return;
+    }
+
+    const bool stateWanted = m_pMcpServer->beginFrame();
+    bool commandsRan = false;
+
+    for (const McpCommand &command : m_pMcpServer->takeCommands())
+    {
+        if (!drawing)
+        {
+            m_pMcpServer->completeCommand(command.id, {McpCommandStatus::NotDrawing, {}, {}});
+            continue;
+        }
+
+        if (command.kind == McpCommand::Kind::Screenshot)
+        {
+            const uint64_t id = command.id;
+            m_screenshotCaptureService.requestPixels(
+                [this, id](uint32_t width, uint32_t height, const std::vector<uint8_t> &pixels)
+                {
+                    if (m_pMcpServer != nullptr)
+                    {
+                        m_pMcpServer->completeScreenshot(id, width, height, pixels);
+                    }
+                });
+            continue;
+        }
+
+        // As if typed into the console; its gate (co-op) and the assisted-playthrough mark apply as they do there.
+        const DebugConsole::ExternalLineResult result =
+            m_debugConsole.executeExternalLine(command.line, m_pMcpServer->controlAllowed());
+        McpCommandResult answer = {};
+        answer.text = result.output;
+
+        if (result.refused)
+        {
+            answer.status = McpCommandStatus::NeedsControl;
+        }
+        else
+        {
+            answer.status = result.success ? McpCommandStatus::Done : McpCommandStatus::Failed;
+
+            if (!result.success && answer.text.empty())
+            {
+                answer.text = "The command failed and printed nothing.";
+            }
+        }
+
+        m_pMcpServer->completeCommand(command.id, std::move(answer));
+        commandsRan = true;
+    }
+
+    if (!stateWanted && !commandsRan)
+    {
+        return;
+    }
+
+    // A game is being played: a map is up and it is not the scene behind the title menu or a loading screen.
+    const bool inGame = !m_loadingOverlayActive
+        && m_pMapSceneRuntime != nullptr
+        && m_gameSession.playthroughStatistics().active();
+    const std::optional<MapAssetInfo> &selectedMap = m_gameDataLoader.getSelectedMap();
+    publishMcpGameState(*m_pMcpServer, m_gameSession, inGame ? m_gameSession.activeWorldRuntime() : nullptr,
+        selectedMap ? &*selectedMap : nullptr, m_activeWorldManifest.id);
+#else
+    (void)drawing;
+#endif
 }
 
 void GameApplication::updatePlaythroughStatistics(float realDeltaSeconds, bool gameplayLoaded)
@@ -16718,6 +16846,7 @@ void GameApplication::renderFrame(int width, int height, float mouseWheelDelta, 
         && (m_pMapSceneRuntime->kind() != SceneKind::Outdoor || !m_outdoorGameView.hasPendingSpriteWarmups());
     setGameplayProfilingEnabled(gameplayLoaded);
     updatePlaythroughStatistics(realDeltaSeconds, gameplayLoaded);
+    updateMcpServer(true);
 
     const bool collectFrameDiagnostics = m_config.performanceTrace;
     const uint64_t frameBeginTickCount = collectFrameDiagnostics ? SDL_GetTicksNS() : 0;

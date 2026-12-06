@@ -392,7 +392,7 @@ void DebugConsole::clearMessages()
     m_messages.clear();
 }
 
-void DebugConsole::executeLine(const std::string &line)
+bool DebugConsole::executeLine(const std::string &line)
 {
     const std::vector<std::string> commandLines = splitCommandLine(line);
     bool hasCommand = false;
@@ -408,7 +408,7 @@ void DebugConsole::executeLine(const std::string &line)
 
     if (!hasCommand)
     {
-        return;
+        return false;
     }
 
     addMessage(MessageKind::Command, "> " + line);
@@ -425,11 +425,113 @@ void DebugConsole::executeLine(const std::string &line)
     }
 
     m_historyCursor = m_history.size();
+    bool success = true;
 
     for (const std::string &commandLine : commandLines)
     {
-        dispatchCommand(commandLine, true);
+        success = dispatchCommand(commandLine, true) && success;
     }
+
+    return success;
+}
+
+DebugConsole::ExternalLineResult DebugConsole::executeExternalLine(const std::string &line, bool allowChanges)
+{
+    ExternalLineResult result = {};
+
+    // Refused whole before anything runs, so that a chain does not stop half done.
+    if (!allowChanges)
+    {
+        for (const std::string &commandLine : splitCommandLine(line))
+        {
+            const std::vector<std::string> tokens = tokenize(commandLine);
+
+            if (tokens.empty())
+            {
+                continue;
+            }
+
+            const auto commandIt = m_commands.find(normalizeCommandName(tokens.front()));
+            const std::vector<std::string> args(tokens.begin() + 1, tokens.end());
+
+            // An unknown command is reported as such when the line runs.
+            if (commandIt != m_commands.end() && !commandReadOnly(commandIt->second, args))
+            {
+                result.refused = true;
+                std::string commandText = tokens.front();
+
+                for (const std::string &arg : args)
+                {
+                    commandText += " " + arg;
+                }
+
+                result.output = commandText;
+                return result;
+            }
+        }
+    }
+
+    const size_t messageCountBefore = m_totalMessageCount;
+    m_readOnlyCommandsOnly = !allowChanges;
+    result.success = executeLine(line);
+    m_readOnlyCommandsOnly = false;
+
+    // `cls` empties the log while the line runs: only what is still there can be returned.
+    const size_t added = std::min(m_totalMessageCount - messageCountBefore, m_messages.size());
+
+    for (size_t index = m_messages.size() - added; index < m_messages.size(); ++index)
+    {
+        const Message &message = m_messages[index];
+
+        if (message.kind == MessageKind::Command)
+        {
+            continue;
+        }
+
+        if (!result.output.empty())
+        {
+            result.output += '\n';
+        }
+
+        if (message.kind == MessageKind::Error)
+        {
+            result.output += "error: ";
+        }
+        else if (message.kind == MessageKind::Warning)
+        {
+            result.output += "warning: ";
+        }
+
+        result.output += message.text;
+    }
+
+    return result;
+}
+
+std::vector<const DebugConsole::CommandDefinition *> DebugConsole::commandDefinitions() const
+{
+    std::vector<const CommandDefinition *> definitions;
+    definitions.reserve(m_commands.size());
+
+    for (const auto &[name, definition] : m_commands)
+    {
+        definitions.push_back(&definition);
+    }
+
+    std::sort(
+        definitions.begin(),
+        definitions.end(),
+        [](const CommandDefinition *pLeft, const CommandDefinition *pRight)
+        {
+            return pLeft->name < pRight->name;
+        });
+
+    return definitions;
+}
+
+bool DebugConsole::commandReadOnly(const CommandDefinition &command, const std::vector<std::string> &args)
+{
+    return command.readOnly || (command.readOnlyWith && command.readOnlyWith(args));
 }
 
 void DebugConsole::setCommandObserver(CommandObserver observer)
@@ -462,6 +564,13 @@ bool DebugConsole::dispatchCommand(const std::string &commandLine, bool reportSu
     CommandContext context = {};
     context.args.assign(tokens.begin() + 1, tokens.end());
 
+    // A line from outside without changes allowed (executeExternalLine), also a file it has `exec` run.
+    if (m_readOnlyCommandsOnly && !commandReadOnly(commandIt->second, context.args))
+    {
+        addMessage(MessageKind::Error, commandIt->second.name + " could change the game: not run (read-only only).");
+        return false;
+    }
+
     // What the game does not let this console do now (a co-op guest's console and the host's world).
     if (m_commandGate)
     {
@@ -475,7 +584,7 @@ bool DebugConsole::dispatchCommand(const std::string &commandLine, bool reportSu
     const CommandResult result = commandIt->second.callback(context);
 
     const CommandDefinition &command = commandIt->second;
-    const bool readOnly = command.readOnly || (command.readOnlyWith && command.readOnlyWith(context.args));
+    const bool readOnly = commandReadOnly(command, context.args);
 
     if (result.success && !readOnly && m_commandObserver)
     {

@@ -766,6 +766,7 @@ public:
     void removeHiredNpcFollower(uint32_t npcId);
     // The NPCs following the party, whether or not followers count in the active world.
     size_t hiredNpcFollowerCount() const;
+    const std::vector<HiredNpcFollower> &hiredNpcFollowers() const;
     void setHiredNpcFollowerAbilityUsedDay(uint32_t npcId, uint32_t day);
     // Whether the MM6-MM8 hired NPC followers count in the active world (world.yml npcFollowers; off in MM9, whose
     // hirelings replace them). Off, the party keeps its followers but they are not shown, take no share of found gold

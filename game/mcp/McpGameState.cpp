@@ -1,0 +1,2000 @@
+#include "game/mcp/McpGameState.h"
+
+#include "game/mcp/McpServer.h"
+
+#include "engine/Localization.h"
+#include "game/app/GameSession.h"
+#include "game/data/GameDataRepository.h"
+#include "game/debug/DebugConsole.h"
+#include "game/events/EventDialogContent.h"
+#include "game/events/EventRuntime.h"
+#include "game/events/ScriptedEventProgram.h"
+#include "game/gameplay/AwardRuntime.h"
+#include "game/gameplay/GameMechanics.h"
+#include "game/gameplay/GameplayRuntimeInterfaces.h"
+#include "game/gameplay/HouseInteraction.h"
+#include "game/gameplay/MasteryTeacherDialog.h"
+#include "game/gameplay/NpcFollowerTypes.h"
+#include "game/gameplay/ReputationRuntime.h"
+#include "game/gameplay/TrainerDirectory.h"
+#include "game/gameplay/TurnBasedCombatRuntime.h"
+#include "game/items/ItemRuntime.h"
+#include "game/maps/MapAssetLoader.h"
+#include "game/party/Party.h"
+#include "game/party/SkillData.h"
+#include "game/party/SpellSchool.h"
+#include "game/rules/GameRules.h"
+#include "game/tables/AwardTable.h"
+#include "game/tables/ClassSkillTable.h"
+#include "game/tables/HouseTable.h"
+#include "game/tables/ItemTable.h"
+#include "game/tables/JournalAutonoteTable.h"
+#include "game/tables/JournalHistoryTable.h"
+#include "game/tables/JournalQuestTable.h"
+#include "game/tables/MapStats.h"
+#include "game/tables/MergedBaseTables.h"
+#include "game/tables/MonsterTable.h"
+#include "game/tables/NpcDialogTable.h"
+#include "game/tables/SpellTable.h"
+#include "game/ui/CalendarText.h"
+#include "game/ui/GameplayBuffHud.h"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <map>
+#include <optional>
+#include <set>
+#include <tuple>
+#include <vector>
+
+namespace OpenYAMM::Game
+{
+namespace
+{
+using Json = nlohmann::json;
+
+constexpr float Pi = 3.14159265358979323846f;
+// A place nearer than this to the party is where it stands.
+constexpr double HereDistance = 300.0;
+// find_trainers lists at most this many of the nearest shops that sell a skill.
+constexpr size_t MaxSkillShops = 8;
+
+constexpr std::array<std::pair<EquipmentSlot, const char *>, 16> EquipmentSlotNames = {{
+    {EquipmentSlot::MainHand, "main_hand"},
+    {EquipmentSlot::OffHand, "off_hand"},
+    {EquipmentSlot::Bow, "ranged"},
+    {EquipmentSlot::Armor, "armor"},
+    {EquipmentSlot::Helm, "helm"},
+    {EquipmentSlot::Belt, "belt"},
+    {EquipmentSlot::Cloak, "cloak"},
+    {EquipmentSlot::Gauntlets, "gauntlets"},
+    {EquipmentSlot::Boots, "boots"},
+    {EquipmentSlot::Amulet, "amulet"},
+    {EquipmentSlot::Ring1, "ring_1"},
+    {EquipmentSlot::Ring2, "ring_2"},
+    {EquipmentSlot::Ring3, "ring_3"},
+    {EquipmentSlot::Ring4, "ring_4"},
+    {EquipmentSlot::Ring5, "ring_5"},
+    {EquipmentSlot::Ring6, "ring_6"},
+}};
+
+constexpr std::array<std::pair<ItemPouch, const char *>, ItemPouchCount> PouchNames = {{
+    {ItemPouch::Quest, "quest"},
+    {ItemPouch::Crafting, "crafting"},
+    {ItemPouch::Alchemy, "alchemy"},
+    {ItemPouch::Loot, "loot"},
+}};
+
+constexpr std::array<std::pair<MapBoundaryEdge, const char *>, 4> EdgeNames = {{
+    {MapBoundaryEdge::North, "north"},
+    {MapBoundaryEdge::South, "south"},
+    {MapBoundaryEdge::East, "east"},
+    {MapBoundaryEdge::West, "west"},
+}};
+
+const char *autonoteCategoryName(JournalAutonoteCategory category)
+{
+    switch (category)
+    {
+    case JournalAutonoteCategory::Potion:
+        return "potions";
+    case JournalAutonoteCategory::Fountain:
+        return "fountains";
+    case JournalAutonoteCategory::Obelisk:
+        return "obelisks";
+    case JournalAutonoteCategory::Seer:
+        return "seers";
+    case JournalAutonoteCategory::Trainer:
+        return "trainers";
+    case JournalAutonoteCategory::Misc:
+        break;
+    }
+
+    return "misc";
+}
+
+// Yaw 0 looks along +X (east) and grows counter-clockwise, towards +Y (north).
+const char *compassName(float yawRadians)
+{
+    constexpr std::array<const char *, 8> Names = {"east", "north-east", "north", "north-west", "west", "south-west",
+        "south", "south-east"};
+    const float turns = yawRadians / (Pi * 2.0f);
+    const int sector = static_cast<int>(std::lround((turns - std::floor(turns)) * 8.0f)) % 8;
+    return Names[size_t(sector)];
+}
+
+std::string lowerCopy(std::string value)
+{
+    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char character)
+    {
+        return static_cast<char>(std::tolower(character));
+    });
+    return value;
+}
+
+// Some table names end in a space ("Tempus ").
+std::string trimmedCopy(const std::string &value)
+{
+    const size_t first = value.find_first_not_of(' ');
+
+    if (first == std::string::npos)
+    {
+        return {};
+    }
+
+    return value.substr(first, value.find_last_not_of(' ') - first + 1);
+}
+
+// The value alone when nothing changes it, else the value with its base.
+Json sheetValueJson(const CharacterSheetValue &value)
+{
+    if (value.base == value.actual)
+    {
+        return value.actual;
+    }
+
+    return std::to_string(value.actual) + " (base " + std::to_string(value.base) + ")";
+}
+
+Json minutesLeftJson(float remainingSeconds)
+{
+    if (std::isinf(remainingSeconds))
+    {
+        return "constant";
+    }
+
+    return std::lround(remainingSeconds / 60.0f);
+}
+
+// Where (x, y) is seen from the party: the compass direction and the distance in map units.
+void addBearing(Json &json, const IGameplayWorldRuntime &worldRuntime, double x, double y)
+{
+    const double dx = x - double(worldRuntime.partyX());
+    const double dy = y - double(worldRuntime.partyY());
+    const double distance = std::hypot(dx, dy);
+
+    if (distance < HereDistance)
+    {
+        json["dir"] = "here";
+        return;
+    }
+
+    json["dir"] = compassName(float(std::atan2(dy, dx)));
+    json["dist"] = std::lround(distance);
+}
+
+std::vector<std::string> conditionNames(const Character &member)
+{
+    std::vector<std::string> names;
+
+    for (const auto &[name, condition] : CharacterConditionNames)
+    {
+        if (member.conditions.test(size_t(condition)))
+        {
+            names.emplace_back(name);
+        }
+    }
+
+    return names;
+}
+
+Json itemJson(const Party &party, const InventoryItem &item)
+{
+    const ItemTable *pItemTable = party.itemTable();
+    const ItemDefinition *pDefinition = pItemTable != nullptr ? pItemTable->get(item.objectDescriptionId) : nullptr;
+    Json json = Json::object();
+
+    if (pDefinition != nullptr)
+    {
+        json["name"] = ItemRuntime::displayName(
+            item, *pDefinition, party.standardItemEnchantTable(), party.specialItemEnchantTable());
+
+        if (!pDefinition->equipStat.empty())
+        {
+            json["kind"] = pDefinition->equipStat;
+        }
+    }
+    else
+    {
+        json["name"] = "Item " + std::to_string(item.objectDescriptionId);
+    }
+
+    json["item_id"] = item.objectDescriptionId;
+
+    if (item.quantity > 1)
+    {
+        json["quantity"] = item.quantity;
+    }
+
+    if (!item.identified)
+    {
+        json["unidentified"] = true;
+    }
+
+    if (item.broken)
+    {
+        json["broken"] = true;
+    }
+
+    if (item.maxCharges > 0)
+    {
+        json["charges"] = item.currentCharges;
+    }
+
+    return json;
+}
+
+Json dateJson(float gameMinutes)
+{
+    const int totalMinutes = std::max(0, static_cast<int>(std::floor(gameMinutes)));
+    const int totalDays = totalMinutes / (24 * 60);
+    const int year = 1168 + totalDays / (12 * 28);
+    const int month = 1 + (totalDays / 28) % 12;
+    const int day = 1 + totalDays % 28;
+    char clock[8] = {};
+    std::snprintf(clock, sizeof(clock), "%02d:%02d", (totalMinutes / 60) % 24, totalMinutes % 60);
+
+    return {
+        {"date", formatCalendarDate(day, month, year)},
+        {"weekday", weekdayName(1 + totalDays % 7)},
+        {"time", clock},
+        {"days_played", totalDays},
+    };
+}
+
+const MapStatsEntry *currentMapEntry(const GameSession &session)
+{
+    return session.data().mapStats().findByFileName(session.currentMapFileName());
+}
+
+std::string mapDisplayName(const GameSession &session, const std::string &fileName)
+{
+    const MapStatsEntry *pMap = session.data().mapStats().findByFileName(fileName);
+    return pMap != nullptr && !pMap->name.empty() ? Engine::localize(pMap->name) : fileName;
+}
+
+Json mapJson(const GameSession &session, const IGameplayWorldRuntime &worldRuntime)
+{
+    Json json = {{"file", session.currentMapFileName()}, {"indoor", worldRuntime.isIndoorMap()}};
+    json["name"] = worldRuntime.mapName();
+
+    if (const MapStatsEntry *pMap = currentMapEntry(session))
+    {
+        json["name"] = Engine::localize(pMap->name);
+
+        if (!pMap->worldId.empty())
+        {
+            json["world"] = pMap->worldId;
+        }
+    }
+
+    return json;
+}
+
+// The classes a class promotes to next, as ClassSkillTable walks them: class_extra.txt's next promotion step of the
+// class's kind, else the built-in promotion lines.
+std::vector<std::string> nextPromotionClasses(const ClassSkillTable &table, const std::string &className)
+{
+    if (const ClassMetadataEntry *pMetadata = table.classMetadata(className))
+    {
+        std::vector<std::string> classes = table.classNamesOfKind(pMetadata->classKind, pMetadata->promotionStep + 1);
+
+        if (!classes.empty())
+        {
+            return classes;
+        }
+    }
+
+    return promotionClassNames(className);
+}
+
+// Every class ahead of a class in its promotion lines, nearest first, with the class each is promoted from.
+std::vector<std::pair<std::string, std::string>> promotionLine(const ClassSkillTable &table, const std::string &start)
+{
+    std::vector<std::pair<std::string, std::string>> line;
+    std::set<std::string> seen = {canonicalClassName(start)};
+    std::vector<std::string> pending = {start};
+
+    for (size_t index = 0; index < pending.size(); ++index)
+    {
+        const std::string from = pending[index];
+
+        for (const std::string &next : nextPromotionClasses(table, from))
+        {
+            if (seen.insert(canonicalClassName(next)).second)
+            {
+                line.emplace_back(next, index == 0 ? std::string() : from);
+                pending.push_back(next);
+            }
+        }
+    }
+
+    return line;
+}
+
+// How far a member is in a skill and can get: the skill sheet's level and mastery, the highest mastery the class allows
+// now and after promotions (the skill popup's), and what the next mastery needs.
+struct SkillReach
+{
+    const CharacterSkill *pSkill = nullptr;
+    SkillMastery classMax = SkillMastery::None;
+    SkillMastery promotedMax = SkillMastery::None;
+};
+
+SkillReach skillReach(
+    const Party &party,
+    const ClassSkillTable &table,
+    const Character &member,
+    const std::string &skill)
+{
+    const SkillRules &rules = party.rules().skills;
+    SkillReach reach;
+    const CharacterSkill *pSkill = member.findSkill(skill);
+    reach.pSkill = pSkill != nullptr && pSkill->level > 0 ? pSkill : nullptr;
+    reach.classMax = rules.masteryCap(member, skill, table.getEffectiveCap(member.className, member.raceId, skill));
+    reach.promotedMax = std::max(reach.classMax, rules.promotedMasteryCap(member, skill,
+        table.getHighestPromotionEffectiveCap(member.className, member.raceId, skill)));
+    return reach;
+}
+
+// MAW's skills that gain their masteries by level, by canonical skill.
+std::map<std::string, std::array<uint32_t, 3>> masteryLadders(const Party &party)
+{
+    std::map<std::string, std::array<uint32_t, 3>> ladders;
+
+    for (const auto &[skill, levels] : party.rules().skills.teacherlessMasteryLadders())
+    {
+        ladders[skill] = levels;
+    }
+
+    return ladders;
+}
+
+// What the member's next mastery of the skill needs, in words; empty at the top.
+std::string nextMasteryText(
+    const Party &party,
+    const std::string &skill,
+    const SkillReach &reach,
+    const std::map<std::string, std::array<uint32_t, 3>> &ladders)
+{
+    if (reach.pSkill == nullptr)
+    {
+        if (reach.classMax != SkillMastery::None)
+        {
+            return "not learned: a shop or guild teaches it";
+        }
+
+        return reach.promotedMax != SkillMastery::None ? "learnable after a promotion" : "";
+    }
+
+    const SkillMastery mastery = std::max(reach.pSkill->mastery, SkillMastery::Normal);
+
+    if (mastery >= SkillMastery::Grandmaster || mastery >= reach.promotedMax)
+    {
+        return "";
+    }
+
+    const SkillMastery next = SkillMastery(int(mastery) + 1);
+    const std::string nextName = masteryDisplayName(next);
+    const auto ladder = ladders.find(skill);
+    const uint32_t level = ladder != ladders.end()
+        ? ladder->second[size_t(int(next) - int(SkillMastery::Expert))]
+        : party.rules().skills.masteryRequiredLevel(skill, next);
+
+    if (reach.classMax < next)
+    {
+        return nextName + " after a promotion (skill " + std::to_string(level) + ")";
+    }
+
+    if (ladder != ladders.end())
+    {
+        return nextName + " by itself at skill " + std::to_string(level);
+    }
+
+    if (reach.pSkill->level < level)
+    {
+        return nextName + ": needs skill " + std::to_string(level) + ", then a trainer";
+    }
+
+    return nextName + ": ready for a trainer";
+}
+
+// One skill of a member: level, mastery, the class's highest masteries and the next step.
+Json skillProgressJson(
+    const Party &party,
+    const Character &member,
+    const std::string &skill,
+    const SkillReach &reach,
+    const std::map<std::string, std::array<uint32_t, 3>> &ladders)
+{
+    Json json = Json::object();
+
+    if (reach.pSkill != nullptr)
+    {
+        json["level"] = reach.pSkill->level;
+        json["mastery"] = masteryDisplayName(std::max(reach.pSkill->mastery, SkillMastery::Normal));
+    }
+
+    if (reach.classMax != SkillMastery::None)
+    {
+        json["class_max"] = masteryDisplayName(reach.classMax);
+    }
+
+    if (reach.promotedMax > reach.classMax)
+    {
+        json["promoted_max"] = masteryDisplayName(reach.promotedMax);
+    }
+
+    const std::string next = nextMasteryText(party, skill, reach, ladders);
+
+    if (!next.empty())
+    {
+        json["next"] = next;
+    }
+
+    // Standard raises cost the new level; a ruleset's shared schools cost less (MAW).
+    if (reach.pSkill != nullptr && party.rules().skills.skillRaiseCost(member, skill) != reach.pSkill->level + 1)
+    {
+        json["raise_cost"] = party.rules().skills.skillRaiseCost(member, skill);
+    }
+
+    return json;
+}
+
+Json memberLineJson(const Party &party, const Character &member, size_t memberIndex)
+{
+    const CharacterSheetSummary sheet = GameMechanics::buildCharacterSheetSummary(
+        member, party.itemTable(), party.standardItemEnchantTable(), party.specialItemEnchantTable(), {},
+        party.rules().experience);
+    Json json = {
+        {"position", memberIndex + 1},
+        {"name", member.name},
+        {"class", party.rules().classes.displayName(party, member)},
+        {"level", sheet.level.actual},
+        {"hp", std::to_string(sheet.health.current) + "/" + std::to_string(sheet.health.maximum)},
+        {"sp", std::to_string(sheet.spellPoints.current) + "/" + std::to_string(sheet.spellPoints.maximum)},
+    };
+    const std::vector<std::string> conditions = conditionNames(member);
+
+    if (!conditions.empty())
+    {
+        json["conditions"] = conditions;
+    }
+
+    if (sheet.canTrainToNextLevel)
+    {
+        json["can_train"] = true;
+    }
+
+    if (member.skillPoints > 0)
+    {
+        json["skill_points"] = member.skillPoints;
+    }
+
+    return json;
+}
+
+Json overviewJson(
+    const GameSession &session,
+    const Party &party,
+    const IGameplayWorldRuntime &worldRuntime,
+    const std::string &worldId)
+{
+    Json overview = Json::object();
+    overview["world"] = worldId;
+    overview["ruleset"] = session.ruleset().id;
+    overview["map"] = mapJson(session, worldRuntime);
+
+    const float yawRadians = worldRuntime.gameplayCameraYawRadians();
+    const float turns = yawRadians / (Pi * 2.0f);
+    overview["position"] = {
+        {"x", std::lround(worldRuntime.partyX())},
+        {"y", std::lround(worldRuntime.partyY())},
+        {"z", std::lround(worldRuntime.partyFootZ())},
+        {"facing", compassName(yawRadians)},
+        {"heading", std::lround((turns - std::floor(turns)) * 360.0f)},
+    };
+    overview["date"] = dateJson(worldRuntime.gameMinutes());
+    overview["gold"] = party.gold();
+    overview["bank_gold"] = party.bankGold();
+    overview["food"] = party.food();
+
+    if (party.fineGold() > 0)
+    {
+        overview["unpaid_fine"] = party.fineGold();
+    }
+
+    overview["days_without_rest"] = party.daysWithoutRest();
+
+    // The quick reference's reputation: the map's, with the followers' share; rules where it counts for nothing (MAW)
+    // have none.
+    if (party.rules().monsters.reputationCounts())
+    {
+        overview["reputation"] = reputationLabel(
+            effectivePartyReputation(worldRuntime.currentLocationReputation(), worldRuntime.eventRuntimeState()));
+    }
+
+    if (session.turnBasedCombatRuntime().active())
+    {
+        overview["turn_based_combat"] = true;
+    }
+
+    overview["objectives_done"] = party.objectivesDone();
+
+    Json buffs = Json::array();
+
+    for (size_t buffIndex = 0; buffIndex < PartyBuffCount; ++buffIndex)
+    {
+        const PartyBuffState *pBuff = party.partyBuff(PartyBuffId(buffIndex));
+
+        if (pBuff != nullptr && pBuff->active())
+        {
+            buffs.push_back({
+                {"name", Engine::localize(GameplayBuffHudDefinitions[buffIndex].pName)},
+                {"minutes_left", minutesLeftJson(pBuff->remainingSeconds)},
+            });
+        }
+    }
+
+    if (!buffs.empty())
+    {
+        overview["party_spells"] = std::move(buffs);
+    }
+
+    Json followers = Json::array();
+
+    if (party.npcFollowersActive())
+    {
+        const MergedNpcProfessionTable &professions = session.data().mergedNpcProfessionTable();
+
+        for (const HiredNpcFollower &follower : party.hiredNpcFollowers())
+        {
+            Json json = {{"name", follower.name}};
+            const MergedNpcProfessionEntry *pProfession = professions.get(follower.professionId);
+
+            if (pProfession != nullptr && !pProfession->profession.empty())
+            {
+                json["profession"] = Engine::localize(pProfession->profession);
+            }
+
+            json["weekly_cost"] = follower.weeklyCost;
+            followers.push_back(std::move(json));
+        }
+    }
+
+    for (const Mm9PartyHireling &hireling : party.hirelings())
+    {
+        Json json = {
+            {"name", hireling.character.name},
+            {"level", hireling.character.level},
+            {"hp", std::to_string(hireling.character.health) + "/" + std::to_string(hireling.character.maxHealth)},
+        };
+
+        if (hireling.nextWageGameMinutes > 0.0f)
+        {
+            json["days_to_wage"] =
+                std::max(0L, std::lround((hireling.nextWageGameMinutes - worldRuntime.gameMinutes()) / 1440.0f));
+        }
+
+        followers.push_back(std::move(json));
+    }
+
+    if (!followers.empty())
+    {
+        overview["followers"] = std::move(followers);
+    }
+
+    Json members = Json::array();
+    const std::vector<Character> &partyMembers = party.members();
+
+    for (size_t memberIndex = 0; memberIndex < partyMembers.size(); ++memberIndex)
+    {
+        members.push_back(memberLineJson(party, partyMembers[memberIndex], memberIndex));
+    }
+
+    overview["members"] = std::move(members);
+    return overview;
+}
+
+// The class's promotions and the skills each would let the member take further than the class does now.
+Json promotionsJson(const Party &party, const ClassSkillTable &table, const Character &member)
+{
+    const SkillRules &rules = party.rules().skills;
+    Json promotions = Json::array();
+
+    for (const auto &[className, from] : promotionLine(table, member.className))
+    {
+        std::map<std::string, std::string> raises;
+
+        for (const std::string &skill : allCanonicalSkillNames())
+        {
+            if (!skillAvailable(skill) || isTaughtOnlySkill(skill))
+            {
+                continue;
+            }
+
+            const SkillMastery now =
+                rules.masteryCap(member, skill, table.getEffectiveCap(member.className, member.raceId, skill));
+            const SkillMastery promoted =
+                rules.promotedMasteryCap(member, skill, table.getEffectiveCap(className, member.raceId, skill));
+
+            if (promoted > now)
+            {
+                raises[displaySkillName(skill)] = masteryDisplayName(promoted);
+            }
+        }
+
+        Json promotion = {{"class", displayClassName(className)}};
+
+        if (!from.empty())
+        {
+            promotion["after"] = displayClassName(from);
+        }
+
+        promotion["raises"] = std::move(raises);
+        promotions.push_back(std::move(promotion));
+    }
+
+    return promotions;
+}
+
+Json memberSheetJson(const GameSession &session, const Party &party, const Character &member, size_t memberIndex)
+{
+    const GameDataRepository &data = session.data();
+    const ExperienceRules &experience = party.rules().experience;
+    const CharacterSheetSummary sheet = GameMechanics::buildCharacterSheetSummary(
+        member, party.itemTable(), party.standardItemEnchantTable(), party.specialItemEnchantTable(), {}, experience);
+    Json json = Json::object();
+    json["position"] = memberIndex + 1;
+    json["name"] = member.name;
+    json["class"] = party.rules().classes.displayName(party, member);
+
+    if (const std::optional<std::string> raceName = data.mergedCharacterSelectionTable().raceNameForId(member.raceId))
+    {
+        json["race"] = *raceName;
+    }
+
+    json["level"] = sheetValueJson(sheet.level);
+    json["experience"] = member.experience;
+    json["next_level_at"] = experience.experienceForNextLevel(member.level);
+
+    if (sheet.canTrainToNextLevel)
+    {
+        json["can_train_to_level"] = GameMechanics::maximumTrainableLevelFromExperience(member, experience);
+    }
+
+    json["skill_points"] = member.skillPoints;
+
+    if (member.techPoints > 0)
+    {
+        json["tech_points"] = member.techPoints;
+    }
+
+    // Characters made without a birth year (the debug console's) show "N/A" in the game.
+    if (sheet.ageText != Engine::tr("N/A"))
+    {
+        json["age"] = sheet.ageText;
+    }
+    json["hp"] = std::to_string(sheet.health.current) + "/" + std::to_string(sheet.health.maximum);
+    json["sp"] = std::to_string(sheet.spellPoints.current) + "/" + std::to_string(sheet.spellPoints.maximum);
+    const std::vector<std::string> conditions = conditionNames(member);
+
+    if (!conditions.empty())
+    {
+        json["conditions"] = conditions;
+    }
+
+    json["stats"] = {
+        {"might", sheetValueJson(sheet.might)},
+        {"intellect", sheetValueJson(sheet.intellect)},
+        {"personality", sheetValueJson(sheet.personality)},
+        {"endurance", sheetValueJson(sheet.endurance)},
+        {"accuracy", sheetValueJson(sheet.accuracy)},
+        {"speed", sheetValueJson(sheet.speed)},
+        {"luck", sheetValueJson(sheet.luck)},
+    };
+    json["armor_class"] = sheetValueJson(sheet.armorClass);
+    json["resistances"] = {
+        {"fire", sheetValueJson(sheet.fireResistance)},
+        {"air", sheetValueJson(sheet.airResistance)},
+        {"water", sheetValueJson(sheet.waterResistance)},
+        {"earth", sheetValueJson(sheet.earthResistance)},
+        {"mind", sheetValueJson(sheet.mindResistance)},
+        {"body", sheetValueJson(sheet.bodyResistance)},
+    };
+
+    Json combat = {{"attack", sheet.combat.attack}, {"melee_damage", sheet.combat.meleeDamageText}};
+
+    if (sheet.combat.shoot)
+    {
+        combat["ranged_attack"] = *sheet.combat.shoot;
+        combat["ranged_damage"] = sheet.combat.rangedDamageText;
+    }
+
+    json["combat"] = std::move(combat);
+
+    if (!member.quickSpellName.empty())
+    {
+        json["quick_spell"] = member.quickSpellName;
+    }
+
+    const ClassSkillTable *pClassSkills = party.classSkillTable();
+    const std::map<std::string, std::array<uint32_t, 3>> ladders = masteryLadders(party);
+    // Skills by display name; the maps keep them sorted.
+    std::map<std::string, Json> skills;
+    std::map<std::string, std::string> learnable;
+
+    for (const std::string &skill : allCanonicalSkillNames())
+    {
+        if (!skillAvailable(skill))
+        {
+            continue;
+        }
+
+        const CharacterSkill *pSkill = member.findSkill(skill);
+        const bool learned = pSkill != nullptr && pSkill->level > 0;
+
+        if (pClassSkills == nullptr)
+        {
+            if (learned)
+            {
+                skills[displaySkillName(skill)] = {
+                    {"level", pSkill->level}, {"mastery", masteryDisplayName(pSkill->mastery)}};
+            }
+
+            continue;
+        }
+
+        const SkillReach reach = skillReach(party, *pClassSkills, member, skill);
+
+        if (learned)
+        {
+            skills[displaySkillName(skill)] = skillProgressJson(party, member, skill, reach, ladders);
+        }
+        else if (reach.classMax != SkillMastery::None && !isTaughtOnlySkill(skill))
+        {
+            learnable[displaySkillName(skill)] = masteryDisplayName(reach.classMax);
+        }
+    }
+
+    json["skills"] = std::move(skills);
+
+    if (!learnable.empty())
+    {
+        // Skills the class can learn now, with the highest mastery it allows.
+        json["can_learn"] = std::move(learnable);
+    }
+
+    if (pClassSkills != nullptr)
+    {
+        const Json promotions = promotionsJson(party, *pClassSkills, member);
+
+        if (!promotions.empty())
+        {
+            json["promotions"] = promotions;
+        }
+    }
+
+    std::map<std::string, std::vector<std::string>> spellsBySchool;
+    std::vector<uint32_t> spellIds(member.knownSpellIds.begin(), member.knownSpellIds.end());
+    std::sort(spellIds.begin(), spellIds.end());
+
+    for (uint32_t spellId : spellIds)
+    {
+        const SpellEntry *pSpell = data.spellTable().findById(int(spellId));
+
+        if (pSpell != nullptr && !pSpell->name.empty())
+        {
+            // The spellbook's school (the table's school column is the damage type).
+            const std::optional<std::string> school = resolveMagicSkillName(spellId);
+            spellsBySchool[school ? displaySkillName(*school) : "Other"].push_back(pSpell->name);
+        }
+    }
+
+    if (!spellsBySchool.empty())
+    {
+        json["spells"] = spellsBySchool;
+    }
+
+    Json buffs = Json::array();
+
+    for (size_t buffIndex = 0; buffIndex < CharacterBuffCount; ++buffIndex)
+    {
+        const CharacterBuffState *pBuff = party.characterBuff(memberIndex, CharacterBuffId(buffIndex));
+
+        if (pBuff != nullptr && pBuff->active())
+        {
+            buffs.push_back({
+                {"name", Engine::localize(GameplayPersonalBuffNames[buffIndex])},
+                {"minutes_left", minutesLeftJson(pBuff->remainingSeconds)},
+            });
+        }
+    }
+
+    if (!buffs.empty())
+    {
+        json["buffs"] = std::move(buffs);
+    }
+
+    Json beacons = Json::array();
+
+    for (const std::optional<LloydBeacon> &beacon : member.lloydsBeacons)
+    {
+        if (beacon && beacon->remainingSeconds > 0.0f)
+        {
+            Json beaconJson = {{"map", mapDisplayName(session, beacon->mapName)}};
+
+            if (!beacon->locationName.empty())
+            {
+                beaconJson["place"] = beacon->locationName;
+            }
+
+            beaconJson["days_left"] = std::lround(beacon->remainingSeconds / 86400.0f);
+            beacons.push_back(std::move(beaconJson));
+        }
+    }
+
+    if (!beacons.empty())
+    {
+        json["lloyds_beacons"] = std::move(beacons);
+    }
+
+    Json awards = Json::array();
+    const CampaignState &campaign = party.campaign();
+
+    for (const VisibleAward &award : buildVisibleAwards(data.awardTable(), member, party, [&campaign](uint32_t noteId)
+    {
+        return campaign.hasAutonote(noteId);
+    }))
+    {
+        awards.push_back(award.text);
+    }
+
+    if (!awards.empty())
+    {
+        json["awards"] = std::move(awards);
+    }
+
+    return json;
+}
+
+Json inventoryJson(const Party &party)
+{
+    Json members = Json::array();
+    const std::vector<Character> &partyMembers = party.members();
+
+    for (size_t memberIndex = 0; memberIndex < partyMembers.size(); ++memberIndex)
+    {
+        const Character &member = partyMembers[memberIndex];
+        Json equipped = Json::object();
+
+        for (const auto &[slot, slotName] : EquipmentSlotNames)
+        {
+            if (const std::optional<InventoryItem> item = party.equippedItem(memberIndex, slot))
+            {
+                if (item->objectDescriptionId != 0)
+                {
+                    equipped[slotName] = itemJson(party, *item);
+                }
+            }
+        }
+
+        Json backpack = Json::array();
+
+        for (const InventoryItem &item : member.inventory)
+        {
+            backpack.push_back(itemJson(party, item));
+        }
+
+        Json memberJson = {
+            {"position", memberIndex + 1},
+            {"name", member.name},
+            {"equipped", std::move(equipped)},
+            {"backpack_cells", std::to_string(member.usedInventoryCells()) + "/"
+                    + std::to_string(member.inventoryCapacity())},
+        };
+
+        if (!backpack.empty())
+        {
+            memberJson["backpack"] = std::move(backpack);
+        }
+
+        members.push_back(std::move(memberJson));
+    }
+
+    Json pouches = Json::object();
+
+    for (const auto &[pouch, pouchName] : PouchNames)
+    {
+        Json items = Json::array();
+
+        for (const InventoryItem &item : party.pouchItems(pouch))
+        {
+            items.push_back(itemJson(party, item));
+        }
+
+        if (!items.empty())
+        {
+            pouches[pouchName] = std::move(items);
+        }
+    }
+
+    return {{"members", std::move(members)}, {"pouches", std::move(pouches)}};
+}
+
+// The journal's Current Quests as its page shows them (GameplayPartyOverlayRenderer, buildCurrentQuestTexts and
+// journalOwner): a tab per new-game card continent in the cards' order, then Shared; a tab lists the visible quests
+// whose quests.txt Owner is its continent's name, Shared those without one. A quest of any other Owner is on no tab.
+Json questsJson(const GameSession &session, const Party &party)
+{
+    const JournalQuestTable &questTable = session.data().journalQuestTable();
+    const TrainerDirectory *pDirectory = party.trainerDirectory();
+    const MapStatsEntry *pMap = currentMapEntry(session);
+    // The tab the journal opens on: the card continent of the party's map.
+    std::string hereOwner = "Shared";
+    std::vector<std::string> owners;
+
+    if (pDirectory != nullptr)
+    {
+        for (const TrainerContinent &continent : pDirectory->continents())
+        {
+            const std::string owner = pDirectory->continentName(continent.id);
+
+            if (!owner.empty() && std::find(owners.begin(), owners.end(), owner) == owners.end())
+            {
+                owners.push_back(owner);
+            }
+        }
+
+        const uint32_t hereContinent =
+            pMap != nullptr ? pDirectory->cardContinent(pMap->mergedContinentId).value_or(0) : 0;
+        const std::string hereName = hereContinent != 0 ? pDirectory->continentName(hereContinent) : std::string();
+
+        if (!hereName.empty())
+        {
+            hereOwner = hereName;
+        }
+    }
+
+    owners.push_back("Shared");
+    Json tabs = Json::array();
+
+    for (const std::string &owner : owners)
+    {
+        Json quests = Json::array();
+
+        for (const JournalQuestEntry &entry : questTable.entries())
+        {
+            const bool onTab = entry.owner == owner || (owner == "Shared" && entry.owner.empty());
+
+            if (onTab && !entry.text.empty() && questTable.isVisible(entry, party))
+            {
+                quests.push_back({{"qbit", entry.qbitId}, {"text", Engine::localize(entry.text)}});
+            }
+        }
+
+        if (quests.empty() && owner != hereOwner)
+        {
+            continue;
+        }
+
+        Json tab = {{"tab", owner}};
+
+        if (owner == hereOwner)
+        {
+            tab["party_is_here"] = true;
+        }
+
+        tab["quests"] = std::move(quests);
+        tabs.push_back(std::move(tab));
+    }
+
+    // The journal's Story pages: the history entries of the party's continent that it has reached, as
+    // buildJournalStoryPages lists them.
+    const uint32_t historyContinent = pMap != nullptr ? pMap->mergedContinentId : 1u;
+    const uint32_t normalizedContinent = normalizedHistoryContinentId(historyContinent);
+    const std::unordered_map<uint32_t, int32_t> &historyTimes = party.campaign().historyEventTimes(normalizedContinent);
+    Json story = Json::array();
+
+    for (const JournalHistoryEntry &entry : session.data().journalHistoryTable().entriesForContinent(historyContinent))
+    {
+        const bool reached = historyTimes.contains(entry.id)
+            || forwardHistoryEntryTime(normalizedContinent, entry.id).has_value();
+
+        if (reached && !entry.pageTitle.empty())
+        {
+            story.push_back(Engine::localize(entry.pageTitle));
+        }
+    }
+
+    Json quests = {{"journal_tabs", std::move(tabs)}};
+
+    if (!story.empty())
+    {
+        quests["story_chapters"] = std::move(story);
+    }
+
+    quests["objectives_done"] = party.objectivesDone();
+    Json finished = Json::array();
+
+    for (const WorldCompletionRecord &record : party.campaign().worldCompletions())
+    {
+        finished.push_back(record.certificateId);
+    }
+
+    if (!finished.empty())
+    {
+        quests["stories_finished"] = std::move(finished);
+    }
+
+    const std::unordered_set<uint32_t> &questBits = party.campaign().questBits();
+    std::vector<uint32_t> setQBits(questBits.begin(), questBits.end());
+    std::sort(setQBits.begin(), setQBits.end());
+    quests["set_qbits"] = std::move(setQBits);
+    return quests;
+}
+
+Json notesJson(const GameSession &session, const Party &party)
+{
+    const CampaignState &campaign = party.campaign();
+    Json autonotes = Json::object();
+
+    for (const JournalAutonoteEntry &entry : session.data().journalAutonoteTable().entries())
+    {
+        if (!entry.text.empty() && campaign.hasAutonote(entry.id))
+        {
+            autonotes[autonoteCategoryName(entry.category)].push_back(entry.text);
+        }
+    }
+
+    Json mapNotes = Json::array();
+
+    for (const JournalMapNote &note : campaign.journalMapNotes())
+    {
+        Json json = {{"map", note.mapFileName}, {"x", note.x}, {"y", note.y}, {"text", note.text}};
+
+        if (note.personal)
+        {
+            json["written_by_player"] = true;
+        }
+
+        mapNotes.push_back(std::move(json));
+    }
+
+    return {{"autonotes", std::move(autonotes)}, {"map_notes", std::move(mapNotes)}};
+}
+
+// The centres of the faces and decorations that carry each event on the map (as tools/trainer_places.py finds doors).
+struct EventPoint
+{
+    double x = 0.0;
+    double y = 0.0;
+    int count = 0;
+
+    void add(double pointX, double pointY, int weight = 1)
+    {
+        x += pointX * weight;
+        y += pointY * weight;
+        count += weight;
+    }
+};
+
+template <typename Vertex>
+void addFaceCentre(EventPoint &point, const std::vector<Vertex> &vertices, const std::vector<uint16_t> &indices)
+{
+    double x = 0.0;
+    double y = 0.0;
+    int count = 0;
+
+    for (uint16_t index : indices)
+    {
+        if (index < vertices.size())
+        {
+            x += vertices[index].x;
+            y += vertices[index].y;
+            ++count;
+        }
+    }
+
+    if (count > 0)
+    {
+        point.add(x / count, y / count);
+    }
+}
+
+std::map<uint16_t, EventPoint> mapEventPoints(const MapAssetInfo &map)
+{
+    std::map<uint16_t, EventPoint> points;
+
+    if (map.outdoorMapData)
+    {
+        for (const OutdoorBModel &bmodel : map.outdoorMapData->bmodels)
+        {
+            for (const OutdoorBModelFace &face : bmodel.faces)
+            {
+                if (face.cogTriggeredNumber != 0)
+                {
+                    addFaceCentre(points[face.cogTriggeredNumber], bmodel.vertices, face.vertexIndices);
+                }
+            }
+        }
+
+        for (const OutdoorEntity &entity : map.outdoorMapData->entities)
+        {
+            for (uint16_t eventId : {entity.eventIdPrimary, entity.eventIdSecondary})
+            {
+                if (eventId != 0)
+                {
+                    points[eventId].add(entity.x, entity.y);
+                }
+            }
+        }
+    }
+
+    if (map.indoorMapData)
+    {
+        for (const IndoorFace &face : map.indoorMapData->faces)
+        {
+            if (face.cogTriggered != 0)
+            {
+                addFaceCentre(points[face.cogTriggered], map.indoorMapData->vertices, face.vertexIndices);
+            }
+        }
+
+        for (const IndoorEntity &entity : map.indoorMapData->entities)
+        {
+            for (uint16_t eventId : {entity.eventIdPrimary, entity.eventIdSecondary})
+            {
+                if (eventId != 0)
+                {
+                    points[eventId].add(entity.x, entity.y);
+                }
+            }
+        }
+    }
+
+    return points;
+}
+
+std::optional<ScriptedEventProgram::ContextActionMetadata> eventMetadata(const MapAssetInfo &map, uint16_t eventId)
+{
+    for (const std::optional<ScriptedEventProgram> *pProgram : {&map.localEventProgram, &map.globalEventProgram})
+    {
+        if (*pProgram)
+        {
+            if (std::optional<ScriptedEventProgram::ContextActionMetadata> metadata =
+                    (*pProgram)->getContextActionMetadata(eventId))
+            {
+                return metadata;
+            }
+        }
+    }
+
+    return std::nullopt;
+}
+
+std::optional<std::string> eventHint(const MapAssetInfo &map, uint16_t eventId)
+{
+    for (const std::optional<ScriptedEventProgram> *pProgram : {&map.localEventProgram, &map.globalEventProgram})
+    {
+        if (*pProgram && (*pProgram)->hasEvent(eventId))
+        {
+            return (*pProgram)->getHint(eventId);
+        }
+    }
+
+    return std::nullopt;
+}
+
+std::string weekdaysText(const std::array<bool, 7> &days)
+{
+    if (std::all_of(days.begin(), days.end(), [](bool day) { return day; }))
+    {
+        return "daily";
+    }
+
+    std::string text;
+
+    for (size_t day = 0; day < days.size(); ++day)
+    {
+        if (days[day])
+        {
+            text += (text.empty() ? "" : ", ") + weekdayName(int(day) + 1);
+        }
+    }
+
+    return text;
+}
+
+// A map's encounter as its spawns make it (encounterPictureBase and the tier letters A to C): the three tiers' names
+// and their levels.
+std::string encounterText(const MonsterTable &monsters, const MapEncounterInfo &encounter)
+{
+    const std::string base = encounter.pictureName.empty() ? encounter.monsterName : encounter.pictureName;
+    std::string names;
+    int minimumLevel = std::numeric_limits<int>::max();
+    int maximumLevel = 0;
+
+    for (const char tier : {'A', 'B', 'C'})
+    {
+        const MonsterTable::MonsterStatsEntry *pStats = monsters.findStatsByPictureName(base + ' ' + tier);
+
+        if (pStats == nullptr)
+        {
+            continue;
+        }
+
+        const std::string name = trimmedCopy(Engine::localize(pStats->name));
+
+        if (names.find(name) == std::string::npos)
+        {
+            names += (names.empty() ? "" : " / ") + name;
+        }
+
+        minimumLevel = std::min(minimumLevel, pStats->level);
+        maximumLevel = std::max(maximumLevel, pStats->level);
+    }
+
+    if (names.empty())
+    {
+        return base;
+    }
+
+    return names + ", level " + std::to_string(minimumLevel)
+        + (maximumLevel != minimumLevel ? "-" + std::to_string(maximumLevel) : std::string());
+}
+
+bool isEntranceHouse(const HouseEntry &house)
+{
+    return house.type == "Dungeon Ent" || house.type == "Castle Entrance";
+}
+
+// A house's door on the map as the map tool lists it: name, kind, where, its hours, who lives there besides the
+// proprietor, and a stable's or boat's routes.
+Json houseJson(
+    const GameSession &session,
+    const Party &party,
+    const IGameplayWorldRuntime &worldRuntime,
+    const HouseEntry &house)
+{
+    Json json = Json::object();
+
+    // Homes are all called House: their type says it.
+    if (house.name != house.type)
+    {
+        json["name"] = Engine::localize(house.name);
+    }
+
+    if (!house.type.empty())
+    {
+        json["type"] = house.type;
+    }
+
+    if (house.openHour != house.closeHour)
+    {
+        json["hours"] = std::to_string(house.openHour) + "-" + std::to_string(house.closeHour);
+
+        if (!isHouseOpenAtGameMinute(house, worldRuntime.gameMinutes()))
+        {
+            json["closed_now"] = true;
+        }
+    }
+
+    if (const EventRuntimeState *pEventState = worldRuntime.eventRuntimeState())
+    {
+        const NpcDialogTable &npcs = session.data().npcDialogTable();
+        const std::optional<uint32_t> proprietor = houseProprietorResidentNpcId(house, npcs, *pEventState);
+        Json people = Json::array();
+
+        for (uint32_t npcId : collectSelectableResidentNpcIds(house, npcs, *pEventState))
+        {
+            const NpcEntry *pNpc = npcs.getNpc(npcId);
+
+            if (pNpc == nullptr || npcId == proprietor.value_or(0))
+            {
+                continue;
+            }
+
+            // A script's new name wins, as in the house's list of residents.
+            const auto renamed = pEventState->npcNameOverrides.find(npcId);
+            people.push_back(trimmedCopy(Engine::localize(
+                renamed != pEventState->npcNameOverrides.end() ? renamed->second : pNpc->name)));
+        }
+
+        if (!people.empty())
+        {
+            json["people"] = std::move(people);
+        }
+    }
+
+    if (!house.transportRoutes.empty())
+    {
+        const TransportSchedule schedule = buildTransportSchedule(house, &party, &worldRuntime);
+        Json routes = Json::array();
+
+        for (const TransportScheduleRoute &route : schedule.routes)
+        {
+            routes.push_back({
+                {"to", Engine::localize(route.destinationName)},
+                {"days", route.travelDays},
+                {"leaves", weekdaysText(route.daysAvailable)},
+            });
+        }
+
+        json["routes"] = std::move(routes);
+
+        if (schedule.fare > 0)
+        {
+            json["fare"] = schedule.fare;
+        }
+    }
+
+    return json;
+}
+
+// The map the party is on: what is where on it (from its doors and event faces), where its edges lead and what lives
+// there.
+Json currentMapJson(
+    const GameSession &session,
+    const Party &party,
+    const IGameplayWorldRuntime &worldRuntime,
+    const MapAssetInfo *pMap)
+{
+    Json json = mapJson(session, worldRuntime);
+    json["party"] = {
+        {"x", std::lround(worldRuntime.partyX())},
+        {"y", std::lround(worldRuntime.partyY())},
+        {"facing", compassName(worldRuntime.gameplayCameraYawRadians())},
+    };
+    const MapStatsEntry *pEntry = currentMapEntry(session);
+
+    if (pEntry != nullptr)
+    {
+        Json edges = Json::array();
+
+        for (const auto &[edge, edgeName] : EdgeNames)
+        {
+            const std::optional<MapEdgeTransition> *pTransition = pEntry->edgeTransition(edge);
+
+            if (pTransition != nullptr && pTransition->has_value())
+            {
+                Json edgeJson = {
+                    {"side", edgeName}, {"to", mapDisplayName(session, (*pTransition)->destinationMapFileName)}};
+
+                if ((*pTransition)->travelDays > 0)
+                {
+                    edgeJson["days"] = (*pTransition)->travelDays;
+                }
+
+                edges.push_back(std::move(edgeJson));
+            }
+        }
+
+        for (const MapEdgeSpan &span : pEntry->edgeSpans)
+        {
+            if (span.transition)
+            {
+                const auto edgeName = std::find_if(EdgeNames.begin(), EdgeNames.end(), [&span](const auto &named)
+                {
+                    return named.first == span.edge;
+                });
+                edges.push_back({
+                    {"side", std::string(edgeName != EdgeNames.end() ? edgeName->second : "edge") + " (part)"},
+                    {"to", mapDisplayName(session, span.transition->destinationMapFileName)},
+                });
+            }
+        }
+
+        if (!edges.empty())
+        {
+            json["edges"] = std::move(edges);
+        }
+
+        std::vector<std::string> monsters;
+
+        for (const MapEncounterInfo *pEncounter : {&pEntry->encounter1, &pEntry->encounter2, &pEntry->encounter3})
+        {
+            if (pEncounter->monsterName.empty() && pEncounter->pictureName.empty())
+            {
+                continue;
+            }
+
+            const std::string text = encounterText(session.data().monsterTable(), *pEncounter);
+
+            if (text != "0" && std::find(monsters.begin(), monsters.end(), text) == monsters.end())
+            {
+                monsters.push_back(text);
+            }
+        }
+
+        if (!monsters.empty())
+        {
+            json["monsters"] = monsters;
+        }
+
+        if (pEntry->noTeleport)
+        {
+            json["no_teleport"] = true;
+        }
+    }
+
+    if (pMap == nullptr || lowerCopy(pMap->map.fileName) != lowerCopy(session.currentMapFileName()))
+    {
+        return json;
+    }
+
+    const HouseTable &houses = session.data().houseTable();
+    // Grouped by what they lead to: a house, a map, or one site.
+    std::map<uint32_t, EventPoint> housePoints;
+    std::map<std::string, EventPoint> exitPoints;
+    std::map<std::string, std::string> exitNames;
+    std::vector<std::pair<Json, EventPoint>> sites;
+
+    for (const auto &[eventId, point] : mapEventPoints(*pMap))
+    {
+        const std::optional<ScriptedEventProgram::ContextActionMetadata> metadata = eventMetadata(*pMap, eventId);
+
+        if (!metadata || metadata->hidden || point.count == 0)
+        {
+            continue;
+        }
+
+        const std::string &kind = metadata->kind;
+
+        if (kind == "enter_house" && metadata->houseId)
+        {
+            housePoints[*metadata->houseId].add(point.x / point.count, point.y / point.count);
+        }
+        else if (kind == "enter_dungeon" || kind == "leave_dungeon" || kind == "passage" || kind == "travel"
+            || (kind == "teleport" && metadata->targetMap
+                && lowerCopy(*metadata->targetMap) != lowerCopy(session.currentMapFileName())))
+        {
+            const std::string target = metadata->targetMap ? lowerCopy(*metadata->targetMap)
+                                                           : metadata->targetName.value_or(std::string());
+
+            if (target.empty())
+            {
+                continue;
+            }
+
+            exitPoints[target].add(point.x / point.count, point.y / point.count);
+            exitNames[target] = metadata->targetName ? Engine::localize(*metadata->targetName)
+                                                     : mapDisplayName(session, target);
+        }
+        else if (kind == "fountain" || kind == "well" || kind == "obelisk" || kind == "shrine" || kind == "boost")
+        {
+            Json site = {{"kind", kind}};
+            const std::optional<std::string> hint = eventHint(*pMap, eventId);
+
+            // A hint the game fills in when shown ("Shrine of {name}") says nothing here.
+            if (hint && !hint->empty() && lowerCopy(*hint) != kind && hint->find('{') == std::string::npos)
+            {
+                site["name"] = *hint;
+            }
+
+            for (const std::optional<ScriptedEventProgram> *pProgram : {&pMap->localEventProgram,
+                     &pMap->globalEventProgram})
+            {
+                if (*pProgram)
+                {
+                    const std::optional<ScriptedEventProgram::LearnedEffect> effect =
+                        (*pProgram)->learnedEffect(eventId);
+
+                    if (effect && party.campaign().hasAutonote(effect->autonoteId))
+                    {
+                        site["effect"] = effect->effect;
+                        break;
+                    }
+                }
+            }
+
+            EventPoint centre;
+            centre.add(point.x / point.count, point.y / point.count);
+            sites.emplace_back(std::move(site), centre);
+        }
+    }
+
+    // Nearest first.
+    const auto byDistance = [](std::vector<std::pair<double, Json>> &placed)
+    {
+        std::stable_sort(placed.begin(), placed.end(), [](const auto &left, const auto &right)
+        {
+            return left.first < right.first;
+        });
+        Json list = Json::array();
+
+        for (auto &[distance, placedJson] : placed)
+        {
+            list.push_back(std::move(placedJson));
+        }
+
+        return list;
+    };
+    const auto place = [&worldRuntime](Json placeJson, const EventPoint &point)
+    {
+        const double x = point.x / point.count;
+        const double y = point.y / point.count;
+        addBearing(placeJson, worldRuntime, x, y);
+        const double distance = std::hypot(x - double(worldRuntime.partyX()), y - double(worldRuntime.partyY()));
+        return std::pair<double, Json>(distance, std::move(placeJson));
+    };
+
+    std::vector<std::pair<double, Json>> housesPlaced;
+    std::vector<std::pair<double, Json>> entrancesPlaced;
+    size_t emptyHomes = 0;
+
+    for (const auto &[houseId, point] : housePoints)
+    {
+        const HouseEntry *pHouse = houses.get(houseId);
+
+        if (pHouse == nullptr)
+        {
+            continue;
+        }
+
+        if (isEntranceHouse(*pHouse))
+        {
+            entrancesPlaced.push_back(place({{"to", Engine::localize(pHouse->name)}}, point));
+            continue;
+        }
+
+        Json house = houseJson(session, party, worldRuntime, *pHouse);
+
+        // A home is worth naming for the people in it.
+        if (pHouse->type == "House" && !house.contains("people"))
+        {
+            ++emptyHomes;
+            continue;
+        }
+
+        housesPlaced.push_back(place(std::move(house), point));
+    }
+
+    for (const auto &[target, point] : exitPoints)
+    {
+        Json exit = {{"to", exitNames[target]}};
+
+        if (target.find('.') != std::string::npos)
+        {
+            exit["map"] = target;
+        }
+
+        entrancesPlaced.push_back(place(std::move(exit), point));
+    }
+
+    std::vector<std::pair<double, Json>> sitesPlaced;
+
+    for (auto &[site, point] : sites)
+    {
+        sitesPlaced.push_back(place(std::move(site), point));
+    }
+
+    if (!housesPlaced.empty())
+    {
+        json["houses"] = byDistance(housesPlaced);
+    }
+
+    if (emptyHomes > 0)
+    {
+        json["homes_without_anyone_to_talk_to"] = emptyHomes;
+    }
+
+    if (!entrancesPlaced.empty())
+    {
+        json["entrances_and_exits"] = byDistance(entrancesPlaced);
+    }
+
+    if (!sitesPlaced.empty())
+    {
+        json["sites"] = byDistance(sitesPlaced);
+    }
+
+    return json;
+}
+
+// The party's position for the trainer finder's nearness (MawTrainerHints, mawTrainerHintText).
+struct TrainerQuery
+{
+    std::optional<uint32_t> currentMap;
+    std::optional<uint32_t> referenceMap;
+    std::optional<uint32_t> currentContinent;
+    TrainerNeighbours neighbours;
+};
+
+PickedTrainer rankPlace(const TrainerQuery &query, const TrainerEntry &entry)
+{
+    // One entry at a time: pickTrainers counts a teacher once, which would merge entries without an NPC id.
+    std::vector<PickedTrainer> picked = pickTrainers(
+        {entry}, query.currentMap, query.currentContinent, 1, query.neighbours, query.referenceMap);
+    return picked.empty() ? PickedTrainer{entry} : std::move(picked.front());
+}
+
+// pickTrainers' order: rank, then outdoor maps before indoor, continent (unknown last), map name, name.
+bool placeBefore(const PickedTrainer &left, const PickedTrainer &right)
+{
+    const TrainerEntry &a = left.entry;
+    const TrainerEntry &b = right.entry;
+    const uint64_t continentA = a.continent ? *a.continent : std::numeric_limits<uint64_t>::max();
+    const uint64_t continentB = b.continent ? *b.continent : std::numeric_limits<uint64_t>::max();
+    return std::tie(left.rank, b.outdoor, continentA, a.mapName, a.name, a.houseId)
+        < std::tie(right.rank, a.outdoor, continentB, b.mapName, b.name, b.houseId);
+}
+
+void addNearness(Json &json, const PickedTrainer &picked)
+{
+    if (picked.rank == 0)
+    {
+        json["near"] = picked.outside ? "outside, on the map the party came from" : "this map";
+    }
+    else if (picked.rank == 1 && picked.link)
+    {
+        json["near"] = *picked.link == TrainerLink::Walk ? "next map" : "one coach or boat ride";
+    }
+}
+
+// Per skill: where each mastery is taught (the trainer finder's rows, with whether the party has found the teacher),
+// the nearest shops and guilds on the party's continent that sell it, and each member's progress in it.
+Json trainersJson(const GameSession &session, const Party &party, const IGameplayWorldRuntime &worldRuntime)
+{
+    const TrainerDirectory *pBaseDirectory = party.trainerDirectory();
+    const ClassSkillTable *pClassSkills = party.classSkillTable();
+
+    if (pBaseDirectory == nullptr || pClassSkills == nullptr)
+    {
+        return nullptr;
+    }
+
+    const TrainerDirectory &directory = pBaseDirectory->forParty(party);
+    const GameDataRepository &data = session.data();
+    const SkillRules &rules = party.rules().skills;
+    const std::map<std::string, std::array<uint32_t, 3>> ladders = masteryLadders(party);
+    const MapStatsEntry *pCurrentMap = currentMapEntry(session);
+    const std::string currentFile = lowerCopy(session.currentMapFileName());
+    TrainerQuery query;
+
+    if (pCurrentMap != nullptr)
+    {
+        query.currentMap = uint32_t(pCurrentMap->id);
+        // Xeen's Darkside is Xeen's continent, as its teachers' are (TrainerDirectory::cardContinent).
+        query.currentContinent =
+            directory.cardContinent(pCurrentMap->mergedContinentId).value_or(pCurrentMap->mergedContinentId);
+    }
+
+    if (worldRuntime.isIndoorMap() && !party.lastOutdoorMapFileName().empty())
+    {
+        if (const MapStatsEntry *pOutdoor = data.mapStats().findByFileName(party.lastOutdoorMapFileName()))
+        {
+            query.referenceMap = uint32_t(pOutdoor->id);
+        }
+    }
+
+    query.neighbours = directory.links().neighbours(query.currentMap, query.referenceMap, [&party](uint32_t qbit)
+    {
+        return party.campaign().hasQuestBit(qbit);
+    });
+
+    const Character *pActive = party.activeMember();
+    // Shops and guilds on the party's continent by the skills they sell (HouseInteraction's learnable skills).
+    std::map<std::string, std::vector<PickedTrainer>> shopsBySkill;
+
+    for (const auto &[houseId, house] : data.houseTable().entries())
+    {
+        if (!house.serviceCanLearnSkills || house.mapId == 0)
+        {
+            continue;
+        }
+
+        std::vector<std::string> offered = house.offeredSkills;
+        const std::vector<std::string> extra = rules.extraHouseSkills(house.type);
+        offered.insert(offered.end(), extra.begin(), extra.end());
+        const std::optional<uint32_t> continent = directory.mapContinent(house.mapId);
+
+        if (offered.empty() || !query.currentContinent || continent != query.currentContinent)
+        {
+            continue;
+        }
+
+        const MapStatsEntry *pHouseMap = data.mapStats().findById(house.mapId);
+
+        if (pHouseMap == nullptr)
+        {
+            continue;
+        }
+
+        TrainerEntry shop;
+        shop.houseId = houseId;
+        shop.name = house.name;
+        shop.mapId = house.mapId;
+        shop.mapName = pHouseMap->name;
+        shop.continent = continent;
+        shop.outdoor = lowerCopy(pHouseMap->fileName).ends_with(".odm");
+        const PickedTrainer picked = rankPlace(query, shop);
+        std::set<std::string> seen;
+
+        for (const std::string &offeredSkill : offered)
+        {
+            const std::string skill = canonicalSkillName(offeredSkill);
+
+            if (!skill.empty() && seen.insert(skill).second)
+            {
+                shopsBySkill[skill].push_back(picked);
+            }
+        }
+    }
+
+    std::set<std::string> skillNames;
+
+    for (const auto &[skill, masteries] : directory.skills())
+    {
+        skillNames.insert(skill);
+    }
+
+    for (const auto &[skill, levels] : ladders)
+    {
+        skillNames.insert(skill);
+    }
+
+    for (const auto &[skill, shops] : shopsBySkill)
+    {
+        skillNames.insert(skill);
+    }
+
+    Json skills = Json::object();
+
+    for (const std::string &skill : skillNames)
+    {
+        if (!skillAvailable(skill))
+        {
+            continue;
+        }
+
+        Json skillJson = Json::object();
+        Json members = Json::array();
+        const std::vector<Character> &partyMembers = party.members();
+
+        for (const Character &member : partyMembers)
+        {
+            const SkillReach reach = skillReach(party, *pClassSkills, member, skill);
+
+            if (reach.pSkill == nullptr && reach.promotedMax == SkillMastery::None)
+            {
+                continue;
+            }
+
+            Json progress = skillProgressJson(party, member, skill, reach, ladders);
+            progress.erase("raise_cost");
+            Json json = {{"member", member.name}};
+            json.update(progress);
+            members.push_back(std::move(json));
+        }
+
+        skillJson["party"] = std::move(members);
+
+        if (const auto shops = shopsBySkill.find(skill); shops != shopsBySkill.end())
+        {
+            std::vector<PickedTrainer> ranked = shops->second;
+            std::sort(ranked.begin(), ranked.end(), placeBefore);
+            Json list = Json::array();
+
+            for (size_t index = 0; index < ranked.size() && index < MaxSkillShops; ++index)
+            {
+                const TrainerEntry &shop = ranked[index].entry;
+                Json json = {{"house", Engine::localize(shop.name)}, {"map", Engine::localize(shop.mapName)}};
+                addNearness(json, ranked[index]);
+                list.push_back(std::move(json));
+            }
+
+            skillJson["shops"] = std::move(list);
+        }
+
+        if (const auto ladder = ladders.find(skill); ladder != ladders.end())
+        {
+            // MAW: these masteries come by themselves at these levels, from no trainer.
+            skillJson["masteries_by_level"] = {
+                {"Expert", ladder->second[0]}, {"Master", ladder->second[1]}, {"Grandmaster", ladder->second[2]}};
+        }
+
+        if (const std::array<std::vector<TrainerEntry>, 3> *pTeachers = directory.find(skill))
+        {
+            for (size_t slot = 0; slot < pTeachers->size(); ++slot)
+            {
+                const SkillMastery mastery = SkillMastery(int(SkillMastery::Expert) + int(slot));
+                const uint32_t defaultLevel = rules.masteryRequiredLevel(skill, mastery);
+                std::vector<PickedTrainer> ranked;
+
+                for (const TrainerEntry &entry : (*pTeachers)[slot])
+                {
+                    ranked.push_back(rankPlace(query, entry));
+                }
+
+                std::sort(ranked.begin(), ranked.end(), placeBefore);
+                Json trainers = Json::array();
+
+                for (const PickedTrainer &picked : ranked)
+                {
+                    const TrainerEntry &entry = picked.entry;
+                    Json json = {{"name", trimmedCopy(Engine::localize(entry.name))}};
+
+                    if (!entry.houseName.empty() && entry.rudeId == 0)
+                    {
+                        json["house"] = Engine::localize(entry.houseName);
+                    }
+
+                    json["map"] = Engine::localize(entry.mapName);
+
+                    if (entry.place && entry.place->kind == TrainerPlaceKind::Entrance && !entry.markerMapName.empty())
+                    {
+                        json["entered_from"] = Engine::localize(entry.markerMapName);
+                    }
+
+                    if (entry.continent)
+                    {
+                        const std::string continent = directory.continentName(*entry.continent);
+
+                        if (!continent.empty())
+                        {
+                            json["continent"] = continent;
+                        }
+                    }
+
+                    addNearness(json, picked);
+
+                    if (entry.place && lowerCopy(entry.place->markerMapFileName) == currentFile)
+                    {
+                        addBearing(json, worldRuntime, entry.place->x, entry.place->y);
+                    }
+
+                    // The journal's requirement line (GameplayJournalTrainers requirementText).
+                    const int standardPrice = entry.requiredGold != 0
+                        ? int(entry.requiredGold)
+                        : masteryTeacherStandardCost(entry.skill, entry.mastery);
+                    json["price"] = pActive != nullptr
+                        ? rules.masteryTeacherCost(*pActive, entry.skill, entry.mastery, standardPrice)
+                        : standardPrice;
+
+                    if (entry.requiredSkill > defaultLevel)
+                    {
+                        json["skill_level"] = entry.requiredSkill;
+                    }
+
+                    json["found"] = trainerKnown(entry, party);
+                    trainers.push_back(std::move(json));
+                }
+
+                skillJson[masteryDisplayName(mastery)] = {{"skill_level", defaultLevel}, {"trainers", trainers}};
+            }
+        }
+
+        skills[displaySkillName(skill)] = std::move(skillJson);
+    }
+
+    Json json = Json::object();
+
+    if (query.currentContinent)
+    {
+        const std::string continent = directory.continentName(*query.currentContinent);
+
+        if (!continent.empty())
+        {
+            json["continent"] = continent;
+        }
+
+        json["ledger"] = party.hasTeacherLedger(*query.currentContinent);
+    }
+
+    json["skills"] = std::move(skills);
+    return json;
+}
+}
+
+nlohmann::json buildMcpGameState(
+    const GameSession &session,
+    const IGameplayWorldRuntime *pWorldRuntime,
+    const MapAssetInfo *pMap,
+    const std::string &worldId)
+{
+    if (pWorldRuntime == nullptr)
+    {
+        return {{"game_loaded", false}};
+    }
+
+    // The map's live party: the session's copy is brought up to date only at saves and map changes.
+    const Party *pParty = pWorldRuntime->party();
+
+    if (pParty == nullptr && session.partyState().has_value())
+    {
+        pParty = &*session.partyState();
+    }
+
+    if (pParty == nullptr)
+    {
+        return {{"game_loaded", false}};
+    }
+
+    const Party &party = *pParty;
+    Json sheets = Json::array();
+    const std::vector<Character> &members = party.members();
+
+    for (size_t memberIndex = 0; memberIndex < members.size(); ++memberIndex)
+    {
+        sheets.push_back(memberSheetJson(session, party, members[memberIndex], memberIndex));
+    }
+
+    Json state = {
+        {"game_loaded", true},
+        {"overview", overviewJson(session, party, *pWorldRuntime, worldId)},
+        {"party", std::move(sheets)},
+        {"inventory", inventoryJson(party)},
+        {"quests", questsJson(session, party)},
+        {"notes", notesJson(session, party)},
+        {"map", currentMapJson(session, party, *pWorldRuntime, pMap)},
+    };
+    Json trainers = trainersJson(session, party, *pWorldRuntime);
+
+    if (!trainers.is_null())
+    {
+        state["trainers"] = std::move(trainers);
+    }
+
+    return state;
+}
+
+void publishMcpGameState(
+    McpServer &server,
+    const GameSession &session,
+    const IGameplayWorldRuntime *pWorldRuntime,
+    const MapAssetInfo *pMap,
+    const std::string &worldId)
+{
+    server.publishState(buildMcpGameState(session, pWorldRuntime, pMap, worldId));
+}
+
+void publishMcpConsoleCommands(McpServer &server, const DebugConsole &console)
+{
+    Json commands = Json::array();
+
+    for (const DebugConsole::CommandDefinition *pCommand : console.commandDefinitions())
+    {
+        Json command = {
+            {"name", pCommand->name},
+            {"usage", pCommand->usage},
+            {"description", pCommand->description},
+            {"read_only", pCommand->readOnly},
+        };
+
+        if (!pCommand->readOnly && pCommand->readOnlyWith)
+        {
+            command["read_only_with_some_arguments"] = true;
+        }
+
+        commands.push_back(std::move(command));
+    }
+
+    server.setConsoleCommands(std::move(commands));
+}
+}

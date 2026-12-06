@@ -1,0 +1,917 @@
+#include "game/mcp/McpProtocol.h"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cmath>
+#include <string_view>
+
+namespace OpenYAMM::Game
+{
+namespace
+{
+using Json = nlohmann::json;
+
+constexpr int ParseError = -32700;
+constexpr int InvalidRequest = -32600;
+constexpr int MethodNotFound = -32601;
+constexpr int InvalidParams = -32602;
+
+// take_screenshot's default longest side: a 16:9 frame at it stays under the 1.15 megapixels an assistant's image input
+// takes without scaling it down again.
+constexpr int DefaultScreenshotSide = 1280;
+constexpr int MinScreenshotSide = 256;
+constexpr int MaxScreenshotSide = 3840;
+
+// The protocol revisions this server answers as (it uses nothing that differs between them). A client asking for
+// another one is offered the first.
+constexpr std::array<std::string_view, 4> SupportedProtocolVersions = {
+    "2025-06-18",
+    "2025-11-25",
+    "2025-03-26",
+    "2024-11-05",
+};
+
+constexpr const char *ServerInstructionsIntro =
+    "Live state of a running OpenYAMM game (the Might and Magic engine: MM6, MM7, MM8, MM9, World of Xeen, Hesper). "
+    "Use it to follow the player's game and advise them. Call get_overview first (world, map, position, gold, a line "
+    "per member). Then, by question: what to do next -> get_quests (open quests, story chapters) and get_notes; "
+    "where something is on this map (temple, trainer's house, dungeon entrance, coach) -> get_map; a member's "
+    "skills, what their class can reach and what each promotion adds -> get_party (member narrows it); where a skill "
+    "or mastery is taught and who in the party is ready for it -> find_trainers; gear and items -> get_inventory; "
+    "the screen itself -> take_screenshot. Every call reads the game as it is at that moment, so call again rather "
+    "than trusting an earlier answer. Maps are named by display name and by asset file (oute3.odm); quests carry "
+    "their QBit id, which walkthroughs and the MMMerge data use too. Positions are map units: x grows east, y grows "
+    "north, an outdoor map is 65536 units across. run_console_command runs the game's debug console "
+    "(list_console_commands names its commands). ";
+constexpr const char *ControlOnInstructions =
+    "Control is ON in this game: console commands that change it (gold, items, teleports, maps, QBits, time, saves) "
+    "run too. Use them only when the player asks; they mark the playthrough as assisted, as typing them would.";
+constexpr const char *ControlOffInstructions =
+    "Control is OFF in this game, so nothing here changes it: only console commands that read or show things run "
+    "(loc, map, qbit dump, gold get, help). The player can allow the others with [mcp] allow_control = true in the "
+    "game's settings.ini, or by starting the game with OPENYAMM_MCP_CONTROL=1.";
+
+enum class ToolKind
+{
+    // Reads its key of the game's state.
+    State,
+    RunConsoleCommand,
+    ListConsoleCommands,
+    TakeScreenshot,
+};
+
+struct ToolDefinition
+{
+    const char *pName;
+    const char *pDescription;
+    ToolKind kind;
+    // State tools: the state's key the tool reads.
+    const char *pStateKey;
+    // JSON Schema of the arguments.
+    const char *pInputSchema;
+};
+
+constexpr const char *NoArgumentsSchema = R"({"type":"object","properties":{},"additionalProperties":false})";
+constexpr const char *MemberArgumentSchema = R"({
+    "type":"object",
+    "properties":{
+        "member":{
+            "type":"string",
+            "description":"One party member: the 1-based position (\"1\") or part of the name. Omit for everyone."
+        }
+    },
+    "additionalProperties":false
+})";
+
+constexpr std::array<ToolDefinition, 10> Tools = {{
+    {
+        "get_overview",
+        "Where the party is and how it stands: world and ruleset, map (name and file), position (x grows east, y "
+        "north; heading 0 is east, 90 north) and facing, the game's date and time, gold, bank gold, food, reputation "
+        "on this map, active party spells, hired followers, and one line per member (class, level, hp, sp; "
+        "conditions, can_train and unspent skill_points only when there are any). Start here.",
+        ToolKind::State,
+        "overview",
+        NoArgumentsSchema,
+    },
+    {
+        "get_party",
+        "The members' character sheets and class progress: class, race, level, experience and the experience the "
+        "next level needs (can_train_to_level when they can train now), skill and tech points, stats, armour class "
+        "and resistances (\"30 (base 25)\" when items or spells change them), attack and damage, conditions, active "
+        "spells on them, Lloyd's Beacons, known spells by school, awards (finished promotion and story quests). Per "
+        "skill: level, mastery, class_max (the highest mastery the current class allows), promoted_max (when a "
+        "promotion allows more) and next (what the next mastery needs). can_learn lists skills the class can learn "
+        "but has not; promotions lists each class ahead with the skills it would raise and to what. Ask for one "
+        "member to keep the answer short.",
+        ToolKind::State,
+        "party",
+        MemberArgumentSchema,
+    },
+    {
+        "get_inventory",
+        "What the party carries: each member's equipped items by slot and backpack items, and the shared pouches "
+        "(quest items, crafting, alchemy, loot). Items are named as the game shows them, so an unidentified item "
+        "shows its unidentified name.",
+        ToolKind::State,
+        "inventory",
+        MemberArgumentSchema,
+    },
+    {
+        "get_quests",
+        "Story progress as the journal shows it: the Current Quests by tab, one per continent (Enroth, Antagarich, "
+        "Jadame, Chedian, Xeen, as mounted) and a Shared tab, each quest with its QBit id; party_is_here marks the "
+        "tab of the party's continent. story_chapters are the journal's Story pages reached on this continent, in "
+        "order. Also the world's main objectives done, the stories finished (completion certificates), and "
+        "optionally every QBit that is set (finished steps and hidden progress flags; long).",
+        ToolKind::State,
+        "quests",
+        R"({
+            "type":"object",
+            "properties":{
+                "include_qbits":{
+                    "type":"boolean",
+                    "description":"Also list every set QBit id, for checking progress against a walkthrough."
+                }
+            },
+            "additionalProperties":false
+        })",
+    },
+    {
+        "get_notes",
+        "The journal's notes: autonotes by category (potion recipes, fountains, obelisks, seers, trainers, "
+        "miscellaneous) and the notes placed on maps.",
+        ToolKind::State,
+        "notes",
+        NoArgumentsSchema,
+    },
+    {
+        "get_map",
+        "The map the party is on, with directions from the party (dir is a compass direction, dist map units; an "
+        "outdoor map is 65536 across): houses (shops, guilds, temples, taverns, training halls, stables and boats "
+        "with their routes, days and fare; opening hours; the people inside to talk to besides the owner), "
+        "entrances and exits (dungeons, castles, ways out), sites (fountains, wells, obelisks, shrines; their effect "
+        "once the journal knows it), where each edge of an outdoor map leads, and the monsters the map is known for. "
+        "Nearest first.",
+        ToolKind::State,
+        "map",
+        NoArgumentsSchema,
+    },
+    {
+        "find_trainers",
+        "Where a skill is learned and raised, as the journal's trainer finder knows it: the nearest shops and guilds "
+        "on the party's continent that sell the skill, and for Expert, Master and Grandmaster each trainer with the "
+        "house, map, continent, price and nearness (this map, next map, one coach or boat ride), plus skill_level, the "
+        "skill level the lesson needs. party gives each member's level, mastery, the highest mastery their class "
+        "allows now and after a promotion, and what their next mastery needs. Trainers the party has not met are left "
+        "out and counted, as the journal hides them, unless include_unfound is true; only the party's continent is "
+        "listed unless all_continents is true.",
+        ToolKind::State,
+        "trainers",
+        R"({
+            "type":"object",
+            "properties":{
+                "skill":{
+                    "type":"string",
+                    "description":"The skill, such as \"Sword\" or \"Fire Magic\" (any case; part of a name will do)."
+                },
+                "mastery":{
+                    "type":"string",
+                    "enum":["Normal","Expert","Master","Grandmaster"],
+                    "description":"Only this mastery; Normal means the shops that sell the skill."
+                },
+                "all_continents":{
+                    "type":"boolean",
+                    "description":"Also list the trainers of the other continents."
+                },
+                "include_unfound":{
+                    "type":"boolean",
+                    "description":"Also list trainers the party has not met (a spoiler: only when the player asks)."
+                }
+            },
+            "required":["skill"],
+            "additionalProperties":false
+        })",
+    },
+    {
+        "take_screenshot",
+        "A picture of the game's screen as it is now, JPEG unless png is true, scaled down so that its longest side "
+        "is at most max_size pixels. The game's window must be visible: a minimized window draws nothing.",
+        ToolKind::TakeScreenshot,
+        nullptr,
+        R"({
+            "type":"object",
+            "properties":{
+                "max_size":{
+                    "type":"integer",
+                    "minimum":256,
+                    "maximum":3840,
+                    "description":"Longest side in pixels (default 1280). The picture is never scaled up."
+                },
+                "png":{
+                    "type":"boolean",
+                    "description":"Lossless PNG, several times larger, for reading small text exactly."
+                }
+            },
+            "additionalProperties":false
+        })",
+    },
+    {
+        "list_console_commands",
+        "The game's debug console commands: name, usage, description, and whether the command only reads or shows "
+        "things (read_only; read_only_with_some_arguments when some of its forms do, such as gold get or qbit "
+        "dump). For run_console_command.",
+        ToolKind::ListConsoleCommands,
+        nullptr,
+        NoArgumentsSchema,
+    },
+    {
+        "run_console_command",
+        "Runs one line of the game's debug console as if the player typed it (';' chains commands) and returns what "
+        "it printed, or an error. The line also shows in the game's console log. The game's window must be visible.",
+        ToolKind::RunConsoleCommand,
+        nullptr,
+        R"({
+            "type":"object",
+            "properties":{
+                "command":{
+                    "type":"string",
+                    "description":"The console line, such as \"loc\", \"qbit dump active\" or \"gold add 1000\"."
+                }
+            },
+            "required":["command"],
+            "additionalProperties":false
+        })",
+    },
+}};
+
+constexpr const char *NotDrawingText =
+    "The game's window is not drawing frames (it is minimized or hidden, or the game is busy, such as loading a map), "
+    "so the game cannot run commands or take screenshots now: the game's window must be visible. Ask the player to "
+    "bring it into view, or wait a moment, then try again. Nothing was run.";
+
+Json errorResponse(const Json &id, int code, const std::string &message)
+{
+    return {
+        {"jsonrpc", "2.0"},
+        {"id", id},
+        {"error", {{"code", code}, {"message", message}}},
+    };
+}
+
+Json resultResponse(const Json &id, Json result)
+{
+    return {
+        {"jsonrpc", "2.0"},
+        {"id", id},
+        {"result", std::move(result)},
+    };
+}
+
+Json toolTextResult(const std::string &text, bool isError)
+{
+    return {
+        {"content", Json::array({{{"type", "text"}, {"text", text}}})},
+        {"isError", isError},
+    };
+}
+
+std::string encodeBase64(const std::vector<uint8_t> &bytes)
+{
+    constexpr const char *Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string encoded;
+    encoded.reserve((bytes.size() + 2) / 3 * 4);
+
+    for (size_t index = 0; index < bytes.size(); index += 3)
+    {
+        const size_t remaining = bytes.size() - index;
+        const uint32_t chunk = uint32_t(bytes[index]) << 16
+            | (remaining > 1 ? uint32_t(bytes[index + 1]) << 8 : 0u)
+            | (remaining > 2 ? uint32_t(bytes[index + 2]) : 0u);
+        encoded.push_back(Alphabet[(chunk >> 18) & 63u]);
+        encoded.push_back(Alphabet[(chunk >> 12) & 63u]);
+        encoded.push_back(remaining > 1 ? Alphabet[(chunk >> 6) & 63u] : '=');
+        encoded.push_back(remaining > 2 ? Alphabet[chunk & 63u] : '=');
+    }
+
+    return encoded;
+}
+
+std::string lowerCopy(const std::string &value)
+{
+    std::string lowered = value;
+    std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char character)
+    {
+        return static_cast<char>(std::tolower(character));
+    });
+    return lowered;
+}
+
+// A skill name to match on: lower case, without spaces ("bodybuilding" names Body Building).
+std::string skillKey(const std::string &name)
+{
+    std::string key = lowerCopy(name);
+    key.erase(std::remove(key.begin(), key.end(), ' '), key.end());
+    return key;
+}
+
+// Whether a member entry (with "position" and "name") is the one the argument names.
+bool memberMatches(const Json &member, const std::string &argument)
+{
+    const std::string wanted = lowerCopy(argument);
+    const bool numeric = !wanted.empty() && std::all_of(wanted.begin(), wanted.end(), [](unsigned char character)
+    {
+        return std::isdigit(character) != 0;
+    });
+
+    if (numeric)
+    {
+        return member.value("position", 0) == std::atoi(wanted.c_str());
+    }
+
+    return lowerCopy(member.value("name", std::string())).find(wanted) != std::string::npos;
+}
+
+// Keeps only the named member in a member list; false when nobody matches.
+bool filterMembers(Json &members, const std::string &argument)
+{
+    Json kept = Json::array();
+
+    for (const Json &member : members)
+    {
+        if (memberMatches(member, argument))
+        {
+            kept.push_back(member);
+        }
+    }
+
+    if (kept.empty())
+    {
+        return false;
+    }
+
+    members = std::move(kept);
+    return true;
+}
+
+std::string stringArgument(const Json &arguments, const char *pName)
+{
+    return arguments.contains(pName) && arguments[pName].is_string() ? arguments[pName].get<std::string>() : "";
+}
+
+bool boolArgument(const Json &arguments, const char *pName)
+{
+    return arguments.contains(pName) && arguments[pName].is_boolean() && arguments[pName].get<bool>();
+}
+
+std::string joinedKeys(const Json &object)
+{
+    std::string text;
+
+    for (Json::const_iterator it = object.begin(); it != object.end(); ++it)
+    {
+        text += (text.empty() ? "" : ", ") + it.key();
+    }
+
+    return text;
+}
+
+// find_trainers: one skill of the trainers state (McpGameState trainersJson), narrowed to the party's continent, the
+// trainers the party has met and the mastery asked for. Empty with error set when the arguments name no one skill.
+Json trainersAnswer(const Json &trainers, const Json &arguments, std::string &error)
+{
+    const Json::const_iterator skillsIt = trainers.find("skills");
+
+    if (skillsIt == trainers.end() || !skillsIt->is_object() || skillsIt->empty())
+    {
+        error = "The game reported no skills.";
+        return nullptr;
+    }
+
+    const Json &skills = *skillsIt;
+    const std::string wanted = skillKey(stringArgument(arguments, "skill"));
+
+    if (wanted.empty())
+    {
+        error = "Name the skill in \"skill\". Skills: " + joinedKeys(skills) + ".";
+        return nullptr;
+    }
+
+    // The skill of that name, else the skills whose names contain it (case and spaces aside).
+    std::vector<std::string> matches;
+
+    for (Json::const_iterator it = skills.begin(); it != skills.end(); ++it)
+    {
+        if (skillKey(it.key()) == wanted)
+        {
+            matches = {it.key()};
+            break;
+        }
+
+        if (skillKey(it.key()).find(wanted) != std::string::npos)
+        {
+            matches.push_back(it.key());
+        }
+    }
+
+    if (matches.size() != 1)
+    {
+        std::string names;
+
+        for (const std::string &match : matches)
+        {
+            names += (names.empty() ? "" : ", ") + match;
+        }
+
+        error = matches.empty()
+            ? "No skill matches \"" + stringArgument(arguments, "skill") + "\". Skills: " + joinedKeys(skills) + "."
+            : "\"" + stringArgument(arguments, "skill") + "\" matches several skills: " + names + ". Name one.";
+        return nullptr;
+    }
+
+    constexpr std::array<const char *, 4> Masteries = {"Normal", "Expert", "Master", "Grandmaster"};
+    std::string mastery = stringArgument(arguments, "mastery");
+
+    if (!mastery.empty())
+    {
+        const auto known = std::find_if(Masteries.begin(), Masteries.end(), [&mastery](const char *pName)
+        {
+            return lowerCopy(pName) == lowerCopy(mastery);
+        });
+
+        if (known == Masteries.end())
+        {
+            error = "\"mastery\" is one of Normal, Expert, Master, Grandmaster.";
+            return nullptr;
+        }
+
+        mastery = *known;
+    }
+
+    const Json &skill = skills[matches.front()];
+    const std::string continent = trainers.value("continent", std::string());
+    const bool allContinents = boolArgument(arguments, "all_continents");
+    const bool includeUnfound = boolArgument(arguments, "include_unfound");
+    Json answer = {{"skill", matches.front()}};
+
+    if (!continent.empty())
+    {
+        answer["party_continent"] = continent;
+    }
+
+    if (skill.contains("party"))
+    {
+        answer["party"] = skill["party"];
+    }
+
+    if (skill.contains("shops") && (mastery.empty() || mastery == "Normal"))
+    {
+        answer["shops"] = skill["shops"];
+    }
+
+    if (skill.contains("masteries_by_level") && mastery != "Normal")
+    {
+        answer["masteries_by_level"] = skill["masteries_by_level"];
+    }
+
+    size_t elsewhere = 0;
+    size_t unfound = 0;
+
+    for (const char *pMastery : {"Expert", "Master", "Grandmaster"})
+    {
+        if ((!mastery.empty() && mastery != pMastery) || !skill.contains(pMastery))
+        {
+            continue;
+        }
+
+        Json level = skill[pMastery];
+        Json kept = Json::array();
+        size_t unfoundHere = 0;
+
+        for (Json trainer : level.value("trainers", Json::array()))
+        {
+            const std::string trainerContinent = trainer.value("continent", std::string());
+
+            if (!allContinents && !continent.empty() && !trainerContinent.empty() && trainerContinent != continent)
+            {
+                ++elsewhere;
+                continue;
+            }
+
+            if (!trainer.value("found", true))
+            {
+                if (!includeUnfound)
+                {
+                    ++unfoundHere;
+                    continue;
+                }
+            }
+            else
+            {
+                trainer.erase("found");
+            }
+
+            kept.push_back(std::move(trainer));
+        }
+
+        level["trainers"] = std::move(kept);
+
+        if (unfoundHere > 0)
+        {
+            level["not_met_yet"] = unfoundHere;
+            unfound += unfoundHere;
+        }
+
+        answer[pMastery] = std::move(level);
+    }
+
+    if (elsewhere > 0)
+    {
+        answer["trainers_on_other_continents"] = elsewhere;
+    }
+
+    if (unfound > 0)
+    {
+        answer["note"] = trainers.value("ledger", false)
+            ? "Trainers the party has not met are left out, as the journal leaves them out."
+            : "Trainers the party has not met are left out, as the journal leaves them out; the Ledger of Teachers, "
+              "sold in the taverns of " + (continent.empty() ? std::string("the continent") : continent)
+                + ", names them all.";
+    }
+
+    return answer;
+}
+
+// The line before a state the game did not make for this call.
+std::string staleStateNote(const McpStateView &view)
+{
+    const std::string sinceFrame = std::to_string(std::lround(std::max(0.0, view.secondsSinceLastFrame)));
+    const std::string notDrawing = "Note: the game's window is not drawing frames (it is minimized or hidden, or the "
+                                   "game is busy, such as loading a map), so the game is paused";
+
+    // The game publishes about once a second while a client is about.
+    if (view.stateSecondsBeforeLastFrame <= 1.5)
+    {
+        return notDrawing + "; this is its state as of its last frame (to within a second), " + sinceFrame
+            + " s ago.\n";
+    }
+
+    return notDrawing + "; this state is from " + std::to_string(std::lround(view.stateSecondsBeforeLastFrame))
+        + " s before its last frame (" + sinceFrame + " s ago) and may be out of date.\n";
+}
+
+Json callStateTool(const ToolDefinition &tool, const Json &arguments, const McpGameHandlers &handlers)
+{
+    if (!handlers.state)
+    {
+        return toolTextResult("This game does not report its state.", true);
+    }
+
+    const McpStateView view = handlers.state();
+
+    if (view.pState == nullptr)
+    {
+        return toolTextResult(
+            "The game has not reported its state yet (it is still starting, or its window has not drawn a frame "
+            "yet). Try again.",
+            true);
+    }
+
+    const Json &state = *view.pState;
+
+    if (!state.value("game_loaded", false))
+    {
+        return toolTextResult(
+            "No game is loaded: the player is at the main menu or on a loading screen. Ask again once they are in "
+            "the game.",
+            false);
+    }
+
+    const Json::const_iterator sectionIt = state.find(tool.pStateKey);
+
+    if (sectionIt == state.end())
+    {
+        return toolTextResult(std::string("The game reported no ") + tool.pStateKey + " state.", true);
+    }
+
+    Json section = *sectionIt;
+    const std::string_view toolName = tool.pName;
+    const std::string memberArgument = stringArgument(arguments, "member");
+
+    if (toolName == "find_trainers")
+    {
+        std::string error;
+        section = trainersAnswer(section, arguments, error);
+
+        if (!error.empty())
+        {
+            return toolTextResult(error, true);
+        }
+    }
+
+    if (!memberArgument.empty())
+    {
+        Json *pMembers = nullptr;
+
+        if (toolName == "get_party" && section.is_array())
+        {
+            pMembers = &section;
+        }
+        else if (toolName == "get_inventory" && section.contains("members"))
+        {
+            pMembers = &section["members"];
+            // One member was asked for: the shared pouches are not theirs.
+            section.erase("pouches");
+        }
+
+        if (pMembers != nullptr && !filterMembers(*pMembers, memberArgument))
+        {
+            return toolTextResult("No party member matches \"" + memberArgument + "\".", true);
+        }
+    }
+
+    if (toolName == "get_quests" && !arguments.value("include_qbits", false))
+    {
+        section.erase("set_qbits");
+    }
+
+    // Compact: the reader is a model, and every space costs it.
+    std::string text = section.dump(-1, ' ', false, Json::error_handler_t::replace);
+
+    if (!view.fresh)
+    {
+        text = staleStateNote(view) + text;
+    }
+
+    return toolTextResult(text, false);
+}
+
+// A command tool's answer that is not its result.
+std::optional<Json> commandProblem(const McpCommandResult &result)
+{
+    switch (result.status)
+    {
+    case McpCommandStatus::Done:
+        return std::nullopt;
+    case McpCommandStatus::Failed:
+        return toolTextResult(result.text.empty() ? std::string("The command failed.") : result.text, true);
+    case McpCommandStatus::NeedsControl:
+        return toolTextResult(
+            "Not run: \"" + result.text + "\" could change the game, and control is off in this game, so only "
+            "console commands that read or show things run. The player can allow control with [mcp] allow_control "
+            "= true in the game's settings.ini, or by starting the game with OPENYAMM_MCP_CONTROL=1.",
+            true);
+    case McpCommandStatus::NotDrawing:
+        return toolTextResult(NotDrawingText, true);
+    }
+
+    return toolTextResult("The command failed.", true);
+}
+
+Json callTool(const ToolDefinition &tool, const Json &arguments, const McpGameHandlers &handlers)
+{
+    switch (tool.kind)
+    {
+    case ToolKind::State:
+        return callStateTool(tool, arguments, handlers);
+    case ToolKind::ListConsoleCommands:
+    {
+        const std::shared_ptr<const Json> pCommands = handlers.consoleCommands ? handlers.consoleCommands() : nullptr;
+
+        if (pCommands == nullptr)
+        {
+            return toolTextResult("The game's debug console is not ready yet. Try again.", true);
+        }
+
+        return toolTextResult(pCommands->dump(-1, ' ', false, Json::error_handler_t::replace), false);
+    }
+    case ToolKind::RunConsoleCommand:
+    {
+        const std::string line =
+            arguments.contains("command") && arguments["command"].is_string() ? arguments["command"].get<std::string>()
+                                                                              : std::string();
+
+        if (line.find_first_not_of(" \t\r\n;") == std::string::npos)
+        {
+            return toolTextResult("Give the console line to run in \"command\".", true);
+        }
+
+        if (!handlers.runConsoleCommand)
+        {
+            return toolTextResult("This game does not run console commands.", true);
+        }
+
+        const McpCommandResult result = handlers.runConsoleCommand(line);
+
+        if (std::optional<Json> problem = commandProblem(result))
+        {
+            return std::move(*problem);
+        }
+
+        return toolTextResult(result.text.empty() ? std::string("(no output)") : result.text, false);
+    }
+    case ToolKind::TakeScreenshot:
+    {
+        McpScreenshotRequest request;
+        request.maxSide = DefaultScreenshotSide;
+        request.png = boolArgument(arguments, "png");
+
+        if (arguments.contains("max_size") && arguments["max_size"].is_number())
+        {
+            const double requested = arguments["max_size"].get<double>();
+            request.maxSide = int(std::clamp(requested, double(MinScreenshotSide), double(MaxScreenshotSide)));
+        }
+
+        if (!handlers.takeScreenshot)
+        {
+            return toolTextResult("This game does not take screenshots.", true);
+        }
+
+        const McpCommandResult result = handlers.takeScreenshot(request);
+
+        if (std::optional<Json> problem = commandProblem(result))
+        {
+            return std::move(*problem);
+        }
+
+        if (result.image.empty())
+        {
+            return toolTextResult("The game took no picture.", true);
+        }
+
+        Json content = Json::array();
+
+        if (!result.text.empty())
+        {
+            content.push_back({{"type", "text"}, {"text", result.text}});
+        }
+
+        content.push_back({
+            {"type", "image"},
+            {"data", encodeBase64(result.image)},
+            {"mimeType", result.imageMimeType.empty() ? std::string("image/png") : result.imageMimeType},
+        });
+        return {{"content", std::move(content)}, {"isError", false}};
+    }
+    }
+
+    return toolTextResult("Unknown tool.", true);
+}
+
+Json toolList(bool controlAllowed)
+{
+    Json tools = Json::array();
+
+    for (const ToolDefinition &tool : Tools)
+    {
+        std::string description = tool.pDescription;
+        // The console line changes the game only when control is on.
+        const bool readOnly = tool.kind != ToolKind::RunConsoleCommand || !controlAllowed;
+        Json annotations = {{"readOnlyHint", readOnly}, {"openWorldHint", false}};
+
+        if (tool.kind == ToolKind::RunConsoleCommand)
+        {
+            description += controlAllowed
+                ? " Control is ON in this game: commands that change it (gold add, item give, tp, goto, qbit set, "
+                  "savegame) run too, and mark the playthrough as assisted. Use them only when the player asks."
+                : " Control is OFF in this game: only commands that read or show things run (loc, map, help, qbit "
+                  "dump, gold get); one that would change the game is refused. The player can allow control with "
+                  "[mcp] allow_control = true in settings.ini or OPENYAMM_MCP_CONTROL=1.";
+
+            if (!readOnly)
+            {
+                annotations["destructiveHint"] = true;
+                annotations["idempotentHint"] = false;
+            }
+        }
+
+        tools.push_back({
+            {"name", tool.pName},
+            {"description", std::move(description)},
+            {"inputSchema", Json::parse(tool.pInputSchema)},
+            {"annotations", std::move(annotations)},
+        });
+    }
+
+    return tools;
+}
+
+// One request or notification; nullopt for a notification.
+std::optional<Json> handleOne(const Json &message, const McpGameHandlers &handlers)
+{
+    if (!message.is_object() || !message.contains("method") || !message["method"].is_string())
+    {
+        // A response to a request of ours: we send none, so there is nothing to do with it.
+        if (message.is_object() && !message.contains("method") && message.contains("id"))
+        {
+            return std::nullopt;
+        }
+
+        return errorResponse(nullptr, InvalidRequest, "Not a JSON-RPC request.");
+    }
+
+    const std::string method = message["method"].get<std::string>();
+
+    if (!message.contains("id"))
+    {
+        return std::nullopt;
+    }
+
+    const Json &id = message["id"];
+    const Json params =
+        message.contains("params") && message["params"].is_object() ? message["params"] : Json::object();
+
+    if (method == "initialize")
+    {
+        const std::string requested = params.value("protocolVersion", std::string());
+        const bool supported = std::find(SupportedProtocolVersions.begin(), SupportedProtocolVersions.end(), requested)
+            != SupportedProtocolVersions.end();
+
+        return resultResponse(id, {
+            {"protocolVersion", supported ? requested : std::string(SupportedProtocolVersions[0])},
+            {"capabilities", {{"tools", {{"listChanged", false}}}}},
+            {"serverInfo", {{"name", "openyamm"}, {"title", "OpenYAMM game"}, {"version", "2"}}},
+            {"instructions",
+                std::string(ServerInstructionsIntro)
+                    + (handlers.controlAllowed ? ControlOnInstructions : ControlOffInstructions)},
+        });
+    }
+
+    if (method == "ping")
+    {
+        return resultResponse(id, Json::object());
+    }
+
+    if (method == "tools/list")
+    {
+        return resultResponse(id, {{"tools", toolList(handlers.controlAllowed)}});
+    }
+
+    if (method == "tools/call")
+    {
+        const std::string name = params.value("name", std::string());
+        const Json arguments =
+            params.contains("arguments") && params["arguments"].is_object() ? params["arguments"] : Json::object();
+
+        for (const ToolDefinition &tool : Tools)
+        {
+            if (name == tool.pName)
+            {
+                return resultResponse(id, callTool(tool, arguments, handlers));
+            }
+        }
+
+        return errorResponse(id, InvalidParams, "Unknown tool: " + name);
+    }
+
+    return errorResponse(id, MethodNotFound, "Method not found: " + method);
+}
+}
+
+std::optional<std::string> handleMcpMessage(const std::string &body, const McpGameHandlers &handlers)
+{
+    const Json message = Json::parse(body, nullptr, false);
+
+    if (message.is_discarded())
+    {
+        return errorResponse(nullptr, ParseError, "Invalid JSON.").dump();
+    }
+
+    if (message.is_array())
+    {
+        if (message.empty())
+        {
+            return errorResponse(nullptr, InvalidRequest, "Empty batch.").dump();
+        }
+
+        Json responses = Json::array();
+
+        for (const Json &entry : message)
+        {
+            if (std::optional<Json> response = handleOne(entry, handlers))
+            {
+                responses.push_back(std::move(*response));
+            }
+        }
+
+        if (responses.empty())
+        {
+            return std::nullopt;
+        }
+
+        return responses.dump(-1, ' ', false, Json::error_handler_t::replace);
+    }
+
+    const std::optional<Json> response = handleOne(message, handlers);
+
+    if (!response)
+    {
+        return std::nullopt;
+    }
+
+    return response->dump(-1, ' ', false, Json::error_handler_t::replace);
+}
+}

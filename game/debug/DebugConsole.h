@@ -105,12 +105,33 @@ public:
     bool wantsGameplayInputBlocked() const;
     bool freezesGameplay() const;
 
+    // A line run from outside the console window (the MCP server, game/mcp/McpServer.h).
+    struct ExternalLineResult
+    {
+        // Every command of the line ran and succeeded.
+        bool success = false;
+        // Nothing ran: the line has a command that could change the game, and changes were not allowed. output names
+        // the command.
+        bool refused = false;
+        // The messages the line added to the log, one a line, "error: " before a failure's.
+        std::string output;
+    };
+
     void addMessage(MessageKind kind, const std::string &message);
     void clearMessages();
     const std::vector<Message> &messages() const;
     // Messages added since construction, including ones already dropped from the bounded history.
     size_t totalMessageCount() const;
-    void executeLine(const std::string &line);
+    // False when the line has no command, or a command was unknown or failed.
+    bool executeLine(const std::string &line);
+    // Runs a line as if it were typed (';' chains; it shows in the log and the input history) and returns what it
+    // printed. With allowChanges false only read-only commands run (readOnly, or readOnlyWith their arguments), also
+    // in a file `exec` runs, and a line with any other command runs nothing.
+    ExternalLineResult executeExternalLine(const std::string &line, bool allowChanges);
+    // Every registered command, by name.
+    std::vector<const CommandDefinition *> commandDefinitions() const;
+    // Whether the command with these arguments only reads or shows things.
+    static bool commandReadOnly(const CommandDefinition &command, const std::vector<std::string> &args);
     // Runs a file of console commands, one line each (';' chains as typed, '#' starts a comment line), all at once and
     // outside the input history; reports failed lines and a summary.
     CommandResult executeFile(const std::string &path);
@@ -176,6 +197,8 @@ private:
     bool m_scrollToBottom = false;
     bool m_focusCommandInput = true;
     bool m_renderingMobileConsole = false;
+    // An external line without changes allowed is running: dispatchCommand refuses what could change the game.
+    bool m_readOnlyCommandsOnly = false;
     float m_activeMobileConsoleScale = 1.0f;
     size_t m_historyCursor = 0;
 };

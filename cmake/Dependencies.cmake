@@ -26,6 +26,10 @@ set(OPENYAMM_FMT_VERSION "12.1.0")
 set(OPENYAMM_FFMPEG_VERSION "n8.0.1")
 set(OPENYAMM_YAML_CPP_VERSION "0.8.0")
 set(OPENYAMM_LUA_VERSION "5.4.8")
+set(OPENYAMM_NLOHMANN_JSON_VERSION "3.11.3")
+set(OPENYAMM_NLOHMANN_JSON_URL_HASH "SHA256=a22461d13119ac5c78f205d3df1db13403e58ce1bb1794edc9313677313f4a9d")
+set(OPENYAMM_CPP_HTTPLIB_VERSION "0.18.3")
+set(OPENYAMM_CPP_HTTPLIB_URL_HASH "SHA256=a0567bcd6c3fe5cef1b329b96245119047f876b49e06cc129a36a7a8dffe173e")
 # lua.org, then its official PUC-Rio mirror (the same tarball; FetchContent tries each URL in turn under the hash).
 set(OPENYAMM_LUA_URL
     "https://www.lua.org/ftp/lua-${OPENYAMM_LUA_VERSION}.tar.gz"
@@ -419,6 +423,42 @@ function(openyamm_fetch_ffmpeg)
     set(OPENYAMM_FFMPEG_SOURCE_DIR "${ffmpegSourceDir}" PARENT_SCOPE)
 endfunction()
 
+# The MCP game server (game/mcp/): header-only nlohmann/json and cpp-httplib behind openyamm_mcp_deps. Desktop only.
+if (ANDROID OR IOS OR EMSCRIPTEN)
+    set(openyammMcpServerDefault OFF)
+else()
+    set(openyammMcpServerDefault ON)
+endif()
+option(OPENYAMM_MCP_SERVER "Build the MCP game server (game/mcp)" ${openyammMcpServerDefault})
+
+function(openyamm_configure_mcp_deps)
+    if (NOT OPENYAMM_MCP_SERVER OR TARGET openyamm_mcp_deps)
+        return()
+    endif()
+
+    FetchContent_Declare(
+        openyamm_nlohmann_json
+        URL https://github.com/nlohmann/json/releases/download/v${OPENYAMM_NLOHMANN_JSON_VERSION}/include.zip
+        URL_HASH ${OPENYAMM_NLOHMANN_JSON_URL_HASH}
+    )
+    FetchContent_Declare(
+        openyamm_cpp_httplib
+        URL https://codeload.github.com/yhirose/cpp-httplib/tar.gz/refs/tags/v${OPENYAMM_CPP_HTTPLIB_VERSION}
+        URL_HASH ${OPENYAMM_CPP_HTTPLIB_URL_HASH}
+    )
+    openyamm_populate_dependency(openyamm_nlohmann_json nlohmannJsonSourceDir)
+    openyamm_populate_dependency(openyamm_cpp_httplib cppHttplibSourceDir)
+
+    add_library(openyamm_mcp_deps INTERFACE)
+    target_include_directories(openyamm_mcp_deps SYSTEM INTERFACE
+        "${nlohmannJsonSourceDir}/include"
+        "${cppHttplibSourceDir}"
+    )
+    if (WIN32)
+        target_link_libraries(openyamm_mcp_deps INTERFACE ws2_32)
+    endif()
+endfunction()
+
 function(openyamm_configure_dependencies)
     openyamm_configure_sdl3()
     openyamm_configure_fmt()
@@ -429,6 +469,7 @@ function(openyamm_configure_dependencies)
     openyamm_configure_imgui()
     openyamm_fetch_bgfx_stack()
     openyamm_fetch_ffmpeg()
+    openyamm_configure_mcp_deps()
 endfunction()
 
 openyamm_configure_dependencies()

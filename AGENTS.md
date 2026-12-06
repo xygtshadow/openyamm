@@ -219,6 +219,7 @@ Worlds and content
 
 Tools, research and release
 
+- MCP game server (`game/mcp/`, `[mcp]` settings, `OPENYAMM_MCP_PORT`, `.mcp.json`): [MCP game server](tools/MCP.md)
 - Releases, packaging, self-updater: [Releases](packaging/RELEASE.md), [Incremental updates](packaging/UPDATER_PLAN.md)
 - Original MM8 behavior (pathing, collision, AI, timing): Rizin on `re_mm8/mm8_orig/MM8-Rel.exe`, starting with the
   [MM8 Rizin Guide](re_mm8/RIZIN_GUIDE.md); preserve `re_mm8/mm8_orig/` and match hashes before reusing addresses.

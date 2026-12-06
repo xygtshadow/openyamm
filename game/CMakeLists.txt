@@ -480,6 +480,17 @@ if (OPENYAMM_STATS_PRIVATE_KEY_SOURCE)
     target_sources(openyamm_game PRIVATE "${OPENYAMM_STATS_PRIVATE_KEY_SOURCE}")
 endif()
 
+# The MCP game server (game/mcp/McpServer.h), desktop only.
+if (OPENYAMM_MCP_SERVER)
+    target_sources(openyamm_game PRIVATE
+        mcp/McpGameState.cpp
+        mcp/McpProtocol.cpp
+        mcp/McpServer.cpp
+    )
+    target_link_libraries(openyamm_game PUBLIC openyamm_mcp_deps)
+    target_compile_definitions(openyamm_game PUBLIC OPENYAMM_MCP_SERVER=1)
+endif()
+
 target_compile_features(openyamm_game PRIVATE cxx_std_20)
 add_dependencies(openyamm_game openyamm_runtime_shaders)
 openyamm_target_link_ffmpeg(openyamm_game)

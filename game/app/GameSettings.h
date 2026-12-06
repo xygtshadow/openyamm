@@ -365,6 +365,14 @@ struct GameSettings
     // Where the console's `pin <text>` writes pins and their pictures ([debug] pin_inbox_path; game/debug/PinInbox.h);
     // relative to the user data folder. Persisted, unlike the launch directives below.
     std::string pinInboxPath = "pins_inbox";
+    // The MCP game server ([mcp] enabled, port; game/mcp/McpServer.h): lets an assistant beside the player read the
+    // party, the inventory and the journal, see the screen and run read-only console commands over 127.0.0.1. Off by
+    // default. OPENYAMM_MCP_PORT in the environment turns it on for one run without touching settings.ini.
+    bool mcpEnabled = false;
+    int mcpPort = 39393;
+    // Its console tool may also run commands that change the game ([mcp] allow_control). Off by default;
+    // OPENYAMM_MCP_CONTROL=1 (or 0) in the environment decides it for one run.
+    bool mcpAllowControl = false;
     // Launch-only directives: never persisted by saveGameSettings.
     // The solo run's HUD and first-person presentation on any game, for captures and tours ([debug] solo_hud); a real
     // solo run is chosen at new game (RulesetOptions::soloRun).
