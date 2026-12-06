@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -68,6 +69,9 @@ public:
     bool beginFrame();
     // Main thread: the state as of now; answers every waiting call.
     void publishState(nlohmann::json state);
+    // Main thread, before publishState: the state keys tool calls asked for since the last time (McpGameHandlers::
+    // noteStateKey), for the keys the game makes only on request (McpGameState.h).
+    std::set<std::string> takeWantedStateKeys();
     // Main thread: the commands waiting for the game, oldest first. Each must be answered (completeCommand or
     // completeScreenshot), in this frame or a later one.
     std::vector<McpCommand> takeCommands();
@@ -77,6 +81,9 @@ public:
     void completeScreenshot(uint64_t id, uint32_t width, uint32_t height, std::vector<uint8_t> bgraPixels);
     // Main thread: the console's commands, as list_console_commands reports them (an array).
     void setConsoleCommands(nlohmann::json commands);
+    // Main thread: the world's lookup data (McpReference.h), which the lookup tools read. It changes only with the
+    // world, the ruleset or the language, so the game hands it over once for each.
+    void setReference(nlohmann::json reference);
 
 private:
     struct Impl;

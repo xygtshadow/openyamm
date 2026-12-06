@@ -766,6 +766,7 @@ public:
     void collectGameplayMinimapMarkers(std::vector<GameplayMinimapMarkerState> &markers) const override;
     ChestViewState *activeChestView() override;
     const ChestViewState *activeChestView() const override;
+    std::vector<ChestViewState> peekChestViews() const override;
     void commitActiveChestView() override;
     bool takeActiveChestItem(size_t itemIndex, ChestItemState &item) override;
     bool takeActiveChestItemAt(uint8_t gridX, uint8_t gridY, ChestItemState &item) override;

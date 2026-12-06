@@ -26613,6 +26613,27 @@ IndoorWorldRuntime::ChestViewState IndoorWorldRuntime::buildChestView(uint32_t c
         mapWorldId());
 }
 
+std::vector<IndoorWorldRuntime::ChestViewState> IndoorWorldRuntime::peekChestViews() const
+{
+    std::vector<ChestViewState> views;
+    const MapDeltaData *pMapDeltaData = mapDeltaData();
+
+    if (pMapDeltaData == nullptr)
+    {
+        return views;
+    }
+
+    views.reserve(pMapDeltaData->chests.size());
+
+    for (uint32_t chestId = 0; chestId < pMapDeltaData->chests.size(); ++chestId)
+    {
+        const bool kept = chestId < m_materializedChestViews.size() && m_materializedChestViews[chestId].has_value();
+        views.push_back(kept ? *m_materializedChestViews[chestId] : buildChestView(chestId));
+    }
+
+    return views;
+}
+
 void IndoorWorldRuntime::activateChestView(uint32_t chestId)
 {
     const MapDeltaData *pMapDeltaData = mapDeltaData();

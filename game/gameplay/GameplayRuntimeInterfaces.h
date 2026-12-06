@@ -2015,6 +2015,12 @@ public:
     virtual bool tryGetGameplayMinimapState(GameplayMinimapState &state) const = 0;
     virtual void collectGameplayMinimapLines(std::vector<GameplayMinimapLineState> &lines) = 0;
     virtual void collectGameplayMinimapMarkers(std::vector<GameplayMinimapMarkerState> &markers) const = 0;
+    // Every chest of the map, by chest id, as it is now or would be when first opened (the view it keeps once opened,
+    // else one built the same way and not kept), for tools that list a map's loot. Empty where the map has none.
+    virtual std::vector<GameplayChestViewState> peekChestViews() const
+    {
+        return {};
+    }
     virtual GameplayChestViewState *activeChestView() = 0;
     virtual const GameplayChestViewState *activeChestView() const = 0;
     virtual void commitActiveChestView() = 0;

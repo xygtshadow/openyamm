@@ -448,6 +448,8 @@ private:
     std::unique_ptr<McpServer> m_pMcpServer;
     // The start was tried (it is tried once: a taken port stays taken).
     bool m_mcpServerStartTried = false;
+    // What the MCP server's lookup data was last built for (world, ruleset, language).
+    std::string m_mcpReferenceKey;
 #endif
     uint64_t m_playthroughStatisticsRoster = 0;
     uint64_t m_lastPlayerInputTicks = 0;

@@ -42,7 +42,14 @@ constexpr const char *ServerInstructionsIntro =
     "skills, what their class can reach and what each promotion adds -> get_party (member narrows it); where a skill "
     "or mastery is taught and who in the party is ready for it -> find_trainers; what this town's shops, guilds, "
     "taverns and training hall charge, and who sells a guild's membership -> get_shops; what mastery a spell needs "
-    "-> get_spells; gear and items -> get_inventory; "
+    "and what it does -> get_spells; gear and items -> get_inventory; what a quest pays and who ends it -> "
+    "lookup_quest; where a person is and what they offer -> find_npc; what is alive on this map and how dangerous "
+    "-> get_map_monsters; this map's chests and their contents -> get_map_loot; what a door, lever, well or "
+    "teleporter on this map does -> get_map_events; a monster's or an item's numbers -> lookup_monster, "
+    "lookup_item; other towns, their houses and coach routes -> get_world_maps; where a quest item comes from "
+    "or what another map's levers do -> search_map_scripts; potion recipes, enchantments, "
+    "hirelings -> lookup_potion, lookup_enchantment, lookup_hireling. The lookup tools read the game's own tables "
+    "and scripts, so they hold for the ruleset being played where a 1998 walkthrough may not. "
     "the screen itself -> take_screenshot. Every call reads the game as it is at that moment, so call again rather "
     "than trusting an earlier answer. Maps are named by display name and by asset file (oute3.odm); quests carry "
     "their QBit id, which walkthroughs and the MMMerge data use too. Positions are map units: x grows east, y grows "
@@ -60,6 +67,8 @@ enum class ToolKind
 {
     // Reads its key of the game's state.
     State,
+    // Searches its key of the world's lookup data (McpReference.h).
+    Reference,
     RunConsoleCommand,
     ListConsoleCommands,
     TakeScreenshot,
@@ -70,7 +79,7 @@ struct ToolDefinition
     const char *pName;
     const char *pDescription;
     ToolKind kind;
-    // State tools: the state's key the tool reads.
+    // State and Reference tools: the key the tool reads.
     const char *pStateKey;
     // JSON Schema of the arguments.
     const char *pInputSchema;
@@ -88,7 +97,41 @@ constexpr const char *MemberArgumentSchema = R"({
     "additionalProperties":false
 })";
 
-constexpr std::array<ToolDefinition, 12> Tools = {{
+// The lookup tools' arguments.
+constexpr const char *LookupSchema = R"({
+    "type":"object",
+    "properties":{
+        "name":{
+            "type":"string",
+            "description":"Only entries whose name contains this (any case)."
+        },
+        "text":{
+            "type":"string",
+            "description":"Only entries that contain every one of these words anywhere (any case): a place, a quest item, an effect."
+        },
+        "all_worlds":{
+            "type":"boolean",
+            "description":"Also entries of the other mounted worlds (MM7, MM8...), not only the world being played."
+        },
+        "limit":{
+            "type":"integer",
+            "description":"Full entries are given for up to this many matches (default 12, at most 100); more come back as names only."
+        }
+    },
+    "additionalProperties":false
+})";
+constexpr const char *TextArgumentSchema = R"({
+    "type":"object",
+    "properties":{
+        "text":{
+            "type":"string",
+            "description":"Only entries that contain every one of these words (any case)."
+        }
+    },
+    "additionalProperties":false
+})";
+
+constexpr std::array<ToolDefinition, 24> Tools = {{
     {
         "get_overview",
         "Where the party is and how it stands: world and ruleset, map (name and file), position (x grows east, y "
@@ -129,7 +172,8 @@ constexpr std::array<ToolDefinition, 12> Tools = {{
         "Jadame, Chedian, Xeen, as mounted) and a Shared tab, each quest with its QBit id; party_is_here marks the "
         "tab of the party's continent. story_chapters are the journal's Story pages reached on this continent, in "
         "order. Also the world's main objectives done, the stories finished (completion certificates), and "
-        "optionally every QBit that is set (finished steps and hidden progress flags; long).",
+        "optionally every QBit that is set (finished steps and hidden progress flags; long). Each open quest also "
+        "says how it ends (ended_by: who to see and where, what they ask for, take and pay) and who gave it.",
         ToolKind::State,
         "quests",
         R"({
@@ -191,7 +235,8 @@ constexpr std::array<ToolDefinition, 12> Tools = {{
         "The spells of each magic school in spellbook order: the mastery of the school a caster needs for the spell "
         "(needs), its spell point cost at that mastery, and the members who know it (known_by). For questions like "
         "when a member can cast Fly or Town Portal: compare needs with the masteries get_party says their class can "
-        "reach. Name a school to keep the answer short.",
+        "reach. Name a school to keep the answer short; name a spell to also get its description, what each "
+        "mastery adds, its damage and its recovery.",
         ToolKind::State,
         "spells",
         R"({
@@ -244,6 +289,122 @@ constexpr std::array<ToolDefinition, 12> Tools = {{
             "required":["skill"],
             "additionalProperties":false
         })",
+    },
+    {
+        "get_map_monsters",
+        "The monsters and people alive on the party's map right now, grouped by kind, nearest group first: how many, "
+        "how many are hostile, where the nearest is (dir, dist), and the kind's numbers (level, hp, ac, attacks, "
+        "spells, what its blows inflict, resistances and immunities, loot). Use it to judge a fight before the party "
+        "walks into it and to pick the damage type the monsters do not resist.",
+        ToolKind::State,
+        "map_monsters",
+        NoArgumentsSchema,
+    },
+    {
+        "get_map_loot",
+        "What can be picked up on the party's map: every chest with where it is (dir, dist), whether it is trapped "
+        "and whether it was opened, and what is in it (what it will hold when opened; random items are rolled the "
+        "way the game will roll them), and the items lying on the ground. Also the map's trap difficulty against the "
+        "party's best Disarm Traps. A full spoiler of the map's treasure.",
+        ToolKind::State,
+        "map_loot",
+        NoArgumentsSchema,
+    },
+    {
+        "get_map_events",
+        "The scripted things of the party's map with where each is (dir, dist): doors and levers, wells, fountains "
+        "and trees, teleporters, traps, pedestals, signs, chests. Each has its name, what it says, and its script as "
+        "written (a few lines of Lua: the conditions it checks, what it gives, where it sends the party), which "
+        "answers what a switch does, what a well gives and how often, which key a door wants, and what a puzzle's "
+        "order is. text narrows it (\"well\", \"key\", \"MoveToMap\"). Houses' doors are in get_map.",
+        ToolKind::State,
+        "map_events",
+        TextArgumentSchema,
+    },
+    {
+        "lookup_monster",
+        "Monsters of the game's tables by name: level, hp, ac, experience, attacks and their damage type, spells, "
+        "what its blows inflict (poison, disease, stone, death, broken items...), resistances and immunities, "
+        "whether it flies, its loot, and the outdoor maps it roams. text finds by anything else (\"immune\", "
+        "\"stone\", a map's name). Name or text is needed: there are hundreds.",
+        ToolKind::Reference,
+        "monsters",
+        LookupSchema,
+    },
+    {
+        "lookup_item",
+        "Items of the game's tables by name: kind, skill, damage dice or armour, value, rarity (artifact, relic), "
+        "the enchantment a special item carries, and its description. text finds by anything else (\"artifact\", "
+        "\"Weapon2\", a word of the description). Name or text is needed.",
+        ToolKind::Reference,
+        "items",
+        LookupSchema,
+    },
+    {
+        "find_npc",
+        "People by name, with where they are (house and map) and every topic of their talk: what it says, the "
+        "quest it starts or ends, what it asks for, takes and gives (gold, experience, items, awards), and the "
+        "topic's script as written. Topics a script gives them later are marked later. text finds by anything "
+        "else: a town (\"Ironfist\"), a quest item, a profession, a word they say. Name or text is needed.",
+        ToolKind::Reference,
+        "npcs",
+        LookupSchema,
+    },
+    {
+        "lookup_quest",
+        "Journal quests by their text or QBit id (text takes the number too): who gives the quest and where, "
+        "and every way it ends with who ends it, what they ask for, what they take and what they pay (gold, "
+        "experience, items, awards) and say. The answer to what a quest pays and where to hand it in. get_quests "
+        "lists the party's open quests with the same facts.",
+        ToolKind::Reference,
+        "quests",
+        LookupSchema,
+    },
+    {
+        "get_world_maps",
+        "The world's maps. Without arguments: each map's name, file, kind and where its edges lead. With name or "
+        "text: the full entries, with treasure level, trap difficulty and damage, respawn days, the monsters its "
+        "encounters spawn, and its houses with their type, people, skills taught, training limit, hours and coach "
+        "or boat routes (destination, days, weekdays). For planning a journey and finding which town has what.",
+        ToolKind::Reference,
+        "maps",
+        LookupSchema,
+    },
+    {
+        "search_map_scripts",
+        "The scripted things of every map of the world being played, not only the one the party is on: doors, "
+        "levers, chests, wells, teleporters, traps, with what each says and its script as written. name is the "
+        "map (its name or file); text finds by anything in the script: an item's name (where a quest item or key "
+        "comes from), \"MoveToMap\" (where a map's doors lead), a message, a lever's name. For reading a dungeon's "
+        "puzzle before entering it. get_map_events has the party's own map with directions.",
+        ToolKind::Reference,
+        "map_scripts",
+        LookupSchema,
+    },
+    {
+        "lookup_potion",
+        "Potion recipes of the active ruleset: what mixes into each potion and what it does. name is the potion, "
+        "text an ingredient or an effect. Without arguments: every recipe.",
+        ToolKind::Reference,
+        "potions",
+        LookupSchema,
+    },
+    {
+        "lookup_enchantment",
+        "Item enchantments: the standard ones (\"of Might\": the stat raised) and the special ones (\"of "
+        "Carnage\", \"Vampiric\": what each does, its rarity class and what it adds to an item's value). Without "
+        "arguments: all of them.",
+        ToolKind::Reference,
+        "enchantments",
+        LookupSchema,
+    },
+    {
+        "lookup_hireling",
+        "The professions of people the party can hire (Merchant, Gate Master, Wind Master...): what each does and "
+        "its weekly cost. Without arguments: all of them.",
+        ToolKind::Reference,
+        "hirelings",
+        LookupSchema,
     },
     {
         "take_screenshot",
@@ -612,11 +773,233 @@ std::string staleStateNote(const McpStateView &view)
         + " s before its last frame (" + sinceFrame + " s ago) and may be out of date.\n";
 }
 
+// The words of a text argument, lower case.
+std::vector<std::string> wordsOf(const std::string &text)
+{
+    std::vector<std::string> words;
+    std::string word;
+
+    for (const char character : lowerCopy(text))
+    {
+        if (std::isspace(static_cast<unsigned char>(character)) != 0)
+        {
+            if (!word.empty())
+            {
+                words.push_back(std::move(word));
+                word.clear();
+            }
+        }
+        else
+        {
+            word.push_back(character);
+        }
+    }
+
+    if (!word.empty())
+    {
+        words.push_back(std::move(word));
+    }
+
+    return words;
+}
+
+bool containsWords(const Json &entry, const std::vector<std::string> &words)
+{
+    if (words.empty())
+    {
+        return true;
+    }
+
+    const std::string text = lowerCopy(entry.dump(-1, ' ', false, Json::error_handler_t::replace));
+    return std::all_of(words.begin(), words.end(), [&text](const std::string &word)
+    {
+        return text.find(word) != std::string::npos;
+    });
+}
+
+// The field a lookup's name argument is matched on, by the reference key.
+const char *lookupNameField(std::string_view key)
+{
+    if (key == "quests")
+    {
+        return "text";
+    }
+
+    if (key == "potions")
+    {
+        return "potion";
+    }
+
+    if (key == "hirelings")
+    {
+        return "profession";
+    }
+
+    if (key == "map_scripts")
+    {
+        return "map";
+    }
+
+    return "name";
+}
+
+// A lookup tool: the entries of its key of the lookup data that match the arguments, in full up to the limit and as
+// names beyond it.
+Json callReferenceTool(const ToolDefinition &tool, const Json &arguments, const McpGameHandlers &handlers)
+{
+    const std::shared_ptr<const Json> pReference = handlers.reference ? handlers.reference() : nullptr;
+
+    if (pReference == nullptr)
+    {
+        return toolTextResult(
+            "The game's tables are read once a game is loaded: the player is at the main menu or on a loading "
+            "screen. Ask again once they are in the game.",
+            false);
+    }
+
+    const std::string_view key = tool.pStateKey;
+    const Json::const_iterator listIt = pReference->find(tool.pStateKey);
+
+    if (listIt == pReference->end() || !listIt->is_array())
+    {
+        return toolTextResult(std::string("The game reported no ") + tool.pStateKey + ".", true);
+    }
+
+    const std::string name = lowerCopy(stringArgument(arguments, "name"));
+    const std::vector<std::string> words = wordsOf(stringArgument(arguments, "text"));
+    const bool allWorlds = boolArgument(arguments, "all_worlds");
+    const std::string world = pReference->value("world", std::string());
+    const char *pNameField = lookupNameField(key);
+    const bool listsAll = key == "maps" || key == "potions" || key == "enchantments" || key == "hirelings";
+    size_t limit = 12;
+
+    if (arguments.contains("limit") && arguments["limit"].is_number_integer())
+    {
+        limit = size_t(std::clamp<int64_t>(arguments["limit"].get<int64_t>(), 1, 100));
+    }
+
+    if (name.empty() && words.empty() && !listsAll)
+    {
+        return toolTextResult(
+            "Give \"name\" (part of the name) or \"text\" (words found anywhere in the entry): there are "
+                + std::to_string(listIt->size()) + " entries.",
+            true);
+    }
+
+    std::vector<const Json *> matches;
+
+    for (const Json &entry : *listIt)
+    {
+        if (!allWorlds && !world.empty())
+        {
+            const Json::const_iterator entryWorld = entry.find("world");
+
+            if (entryWorld != entry.end() && entryWorld->is_string() && !entryWorld->get<std::string>().empty()
+                && entryWorld->get<std::string>() != world)
+            {
+                continue;
+            }
+
+            const Json::const_iterator entryWorlds = entry.find("worlds");
+
+            if (entryWorlds != entry.end() && entryWorlds->is_array() && !entryWorlds->empty()
+                && std::find(entryWorlds->begin(), entryWorlds->end(), Json(world)) == entryWorlds->end())
+            {
+                continue;
+            }
+        }
+
+        if (!name.empty())
+        {
+            const bool named = lowerCopy(entry.value(pNameField, std::string())).find(name) != std::string::npos
+                || ((key == "maps" || key == "map_scripts")
+                    && lowerCopy(entry.value("file", std::string())).find(name) != std::string::npos);
+
+            if (!named)
+            {
+                continue;
+            }
+        }
+
+        if (!containsWords(entry, words))
+        {
+            continue;
+        }
+
+        matches.push_back(&entry);
+    }
+
+    if (matches.empty())
+    {
+        return toolTextResult(
+            std::string("Nothing matches") + (allWorlds || world.empty() ? "." : " in this world; all_worlds looks in "
+                                                                                 "the others too."),
+            false);
+    }
+
+    Json answer = Json::array();
+    const bool everything = name.empty() && words.empty();
+
+    // Every map at once is an atlas: names and edges. Too many matches of anything come back as names.
+    if ((everything && key == "maps") || matches.size() > limit)
+    {
+        for (const Json *pEntry : matches)
+        {
+            if (key == "maps")
+            {
+                Json brief = {{"name", pEntry->value("name", std::string())}, {"file", pEntry->value("file", "")},
+                    {"kind", pEntry->value("kind", "")}};
+
+                if (pEntry->contains("edges"))
+                {
+                    brief["edges"] = (*pEntry)["edges"];
+                }
+
+                answer.push_back(std::move(brief));
+            }
+            else if (key == "quests")
+            {
+                answer.push_back(std::to_string(pEntry->value("qbit", 0)) + ": " + pEntry->value("text", ""));
+            }
+            else if (key == "map_scripts")
+            {
+                answer.push_back(pEntry->value("map", std::string()) + ": event "
+                    + std::to_string(pEntry->value("event", 0)) + " " + pEntry->value("name", std::string()));
+            }
+            else
+            {
+                answer.push_back(pEntry->value(pNameField, std::string()));
+            }
+        }
+
+        if (!(everything && key == "maps"))
+        {
+            answer = {{"matches", matches.size()},
+                {"note", "More matches than the limit, so only names: narrow name or text, or raise limit."},
+                {"names", std::move(answer)}};
+        }
+    }
+    else
+    {
+        for (const Json *pEntry : matches)
+        {
+            answer.push_back(*pEntry);
+        }
+    }
+
+    return toolTextResult(answer.dump(-1, ' ', false, Json::error_handler_t::replace), false);
+}
+
 Json callStateTool(const ToolDefinition &tool, const Json &arguments, const McpGameHandlers &handlers)
 {
     if (!handlers.state)
     {
         return toolTextResult("This game does not report its state.", true);
+    }
+
+    if (handlers.noteStateKey)
+    {
+        handlers.noteStateKey(tool.pStateKey);
     }
 
     const McpStateView view = handlers.state();
@@ -643,7 +1026,13 @@ Json callStateTool(const ToolDefinition &tool, const Json &arguments, const McpG
 
     if (sectionIt == state.end())
     {
-        return toolTextResult(std::string("The game reported no ") + tool.pStateKey + " state.", true);
+        // A key made only on request is missing from a state the game made before the request.
+        return toolTextResult(
+            view.fresh ? std::string("The game reported no ") + tool.pStateKey + " state."
+                       : std::string("The game makes this answer only when asked, and its window is not drawing "
+                                     "frames now (it is minimized or hidden, or a map is loading). Ask the player to "
+                                     "bring it into view, or wait a moment, then try again."),
+            true);
     }
 
     Json section = *sectionIt;
@@ -769,6 +1158,78 @@ Json callStateTool(const ToolDefinition &tool, const Json &arguments, const McpG
         section.erase("set_qbits");
     }
 
+    const std::shared_ptr<const Json> pReference = handlers.reference ? handlers.reference() : nullptr;
+
+    // What the scripts say of each open quest: who gave it and how it ends.
+    if (toolName == "get_quests" && pReference != nullptr && pReference->contains("quests")
+        && section.contains("journal_tabs"))
+    {
+        for (Json &tab : section["journal_tabs"])
+        {
+            if (!tab.contains("quests"))
+            {
+                continue;
+            }
+
+            for (Json &quest : tab["quests"])
+            {
+                for (const Json &known : (*pReference)["quests"])
+                {
+                    if (known.value("qbit", 0) != quest.value("qbit", -1))
+                    {
+                        continue;
+                    }
+
+                    for (const char *pKey : {"given_by", "ended_by"})
+                    {
+                        if (known.contains(pKey))
+                        {
+                            quest[pKey] = known[pKey];
+                        }
+                    }
+
+                    break;
+                }
+            }
+        }
+    }
+
+    // A spell asked for by name comes with its texts.
+    if (toolName == "get_spells" && pReference != nullptr && pReference->contains("spell_texts")
+        && !stringArgument(arguments, "spell").empty() && section.is_object())
+    {
+        const Json &texts = (*pReference)["spell_texts"];
+
+        for (Json::iterator school = section.begin(); school != section.end(); ++school)
+        {
+            for (Json &spell : school.value())
+            {
+                const Json::const_iterator text = texts.find(lowerCopy(spell.value("name", std::string())));
+
+                if (text != texts.end())
+                {
+                    spell.update(*text);
+                }
+            }
+        }
+    }
+
+    if (toolName == "get_map_events" && section.is_array())
+    {
+        const std::vector<std::string> words = wordsOf(stringArgument(arguments, "text"));
+        Json kept = Json::array();
+
+        for (const Json &event : section)
+        {
+            if (containsWords(event, words))
+            {
+                kept.push_back(event);
+            }
+        }
+
+        section = std::move(kept);
+    }
+
     // Compact: the reader is a model, and every space costs it.
     std::string text = section.dump(-1, ' ', false, Json::error_handler_t::replace);
 
@@ -808,6 +1269,8 @@ Json callTool(const ToolDefinition &tool, const Json &arguments, const McpGameHa
     {
     case ToolKind::State:
         return callStateTool(tool, arguments, handlers);
+    case ToolKind::Reference:
+        return callReferenceTool(tool, arguments, handlers);
     case ToolKind::ListConsoleCommands:
     {
         const std::shared_ptr<const Json> pCommands = handlers.consoleCommands ? handlers.consoleCommands() : nullptr;

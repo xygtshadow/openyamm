@@ -4809,6 +4809,20 @@ OutdoorWorldRuntime::ChestViewState OutdoorWorldRuntime::buildChestView(uint32_t
         m_map.worldId);
 }
 
+std::vector<OutdoorWorldRuntime::ChestViewState> OutdoorWorldRuntime::peekChestViews() const
+{
+    std::vector<ChestViewState> views;
+    views.reserve(m_chests.size());
+
+    for (uint32_t chestId = 0; chestId < m_chests.size(); ++chestId)
+    {
+        const bool kept = chestId < m_materializedChestViews.size() && m_materializedChestViews[chestId].has_value();
+        views.push_back(kept ? *m_materializedChestViews[chestId] : buildChestView(chestId));
+    }
+
+    return views;
+}
+
 void OutdoorWorldRuntime::activateChestView(uint32_t chestId)
 {
     if (chestId >= m_chests.size())

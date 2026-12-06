@@ -16,6 +16,7 @@
 #include "game/debug/ExitPose.h"
 #if defined(OPENYAMM_MCP_SERVER)
 #include "game/mcp/McpGameState.h"
+#include "game/mcp/McpReference.h"
 #endif
 #include "game/debug/GameplayDebugTrace.h"
 #include "game/debug/MawTestParties.h"
@@ -13004,6 +13005,52 @@ void GameApplication::updateMcpServer(bool drawing)
         && m_pMapSceneRuntime != nullptr
         && m_gameSession.playthroughStatistics().active();
     const std::optional<MapAssetInfo> &selectedMap = m_gameDataLoader.getSelectedMap();
+
+    // The lookup data changes with the world, the ruleset and the language only.
+    if (inGame && selectedMap)
+    {
+        const std::string referenceKey = m_activeWorldManifest.id + '\n' + m_gameSession.ruleset().id + '\n'
+            + Engine::activeLanguageId();
+
+        if (referenceKey != m_mcpReferenceKey)
+        {
+            m_mcpReferenceKey = referenceKey;
+            publishMcpReference(*m_pMcpServer, m_gameSession, &*selectedMap, m_activeWorldManifest.id,
+                [this, &selectedMap](const std::string &mapFileName, bool scene) -> std::optional<std::string>
+                {
+                    if (m_pAssetFileSystem == nullptr)
+                    {
+                        return std::nullopt;
+                    }
+
+                    if (!scene)
+                    {
+                        return m_gameDataLoader.readMapEventScriptText(*m_pAssetFileSystem, mapFileName);
+                    }
+
+                    // The world's scene files lie beside the loaded map's.
+                    const size_t dot = mapFileName.find_last_of('.');
+
+                    if (!selectedMap->scenePath || dot == std::string::npos)
+                    {
+                        return std::nullopt;
+                    }
+
+                    std::string stem = mapFileName.substr(0, dot);
+                    std::transform(stem.begin(), stem.end(), stem.begin(), [](unsigned char character)
+                    {
+                        return static_cast<char>(std::tolower(character));
+                    });
+                    // The path may name a ruleset's overlay after the scene ("a + b").
+                    const std::string scenePath = selectedMap->scenePath->substr(0, selectedMap->scenePath->find(" + "));
+                    const size_t slash = scenePath.find_last_of('/');
+                    return m_pAssetFileSystem->readTextFile(
+                        (slash == std::string::npos ? std::string() : scenePath.substr(0, slash + 1)) + stem
+                            + ".scene.yml");
+                });
+        }
+    }
+
     publishMcpGameState(*m_pMcpServer, m_gameSession, inGame ? m_gameSession.activeWorldRuntime() : nullptr,
         selectedMap ? &*selectedMap : nullptr, m_activeWorldManifest.id);
 #else

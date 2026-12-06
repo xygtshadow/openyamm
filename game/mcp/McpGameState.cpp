@@ -1,5 +1,6 @@
 #include "game/mcp/McpGameState.h"
 
+#include "game/mcp/McpReference.h"
 #include "game/mcp/McpServer.h"
 
 #include "engine/Localization.h"
@@ -1566,9 +1567,15 @@ Json currentMapJson(
                     const std::optional<ScriptedEventProgram::LearnedEffect> effect =
                         (*pProgram)->learnedEffect(eventId);
 
-                    if (effect && party.campaign().hasAutonote(effect->autonoteId))
+                    if (effect)
                     {
                         site["effect"] = effect->effect;
+
+                        if (!party.campaign().hasAutonote(effect->autonoteId))
+                        {
+                            site["not_in_journal_yet"] = true;
+                        }
+
                         break;
                     }
                 }
@@ -2081,6 +2088,46 @@ Json stockJson(
     return items;
 }
 
+// The stock a shop will show when the party next enters it: restocks are rolled from the playthrough's seed, the house
+// and the restock's number (HouseServiceRuntime createStockRng), so a copy of the party rolls the same shelves. Kept
+// per house and restock, as rolling copies the party. Null when the house stocks nothing.
+const CampaignState::HouseStockState *upcomingStock(const Party &party, const HouseEntry &house, float gameMinutes)
+{
+    struct Upcoming
+    {
+        uint32_t seed = 0;
+        uint32_t sequence = 0;
+        CampaignState::HouseStockState stock;
+    };
+
+    static std::map<uint32_t, Upcoming> upcomingByHouse;
+    const ItemTable *pItemTable = party.itemTable();
+    const StandardItemEnchantTable *pStandardEnchants = party.standardItemEnchantTable();
+    const SpecialItemEnchantTable *pSpecialEnchants = party.specialItemEnchantTable();
+
+    if (pItemTable == nullptr || pStandardEnchants == nullptr || pSpecialEnchants == nullptr)
+    {
+        return nullptr;
+    }
+
+    const CampaignState::HouseStockState *pCurrent = party.campaign().houseStockState(house.id);
+    const uint32_t sequence = pCurrent != nullptr ? pCurrent->refreshSequence : 0;
+    const uint32_t seed = party.campaign().houseStockSeed();
+    const auto found = upcomingByHouse.find(house.id);
+
+    if (found == upcomingByHouse.end() || found->second.seed != seed || found->second.sequence != sequence)
+    {
+        Party preview = party;
+        HouseServiceRuntime::ensureStock(preview, *pItemTable, *pStandardEnchants, *pSpecialEnchants, house,
+            gameMinutes, HouseStockMode::ShopStandard);
+        const CampaignState::HouseStockState *pRolled = preview.campaign().houseStockState(house.id);
+        upcomingByHouse[house.id] = {seed, sequence, pRolled != nullptr ? *pRolled : CampaignState::HouseStockState{}};
+    }
+
+    const CampaignState::HouseStockState &stock = upcomingByHouse[house.id].stock;
+    return stock.standardStock.empty() && stock.specialStock.empty() && stock.spellbookStock.empty() ? nullptr : &stock;
+}
+
 // The houses of the party's map that sell or teach something, with what each charges the party now: the skills taught
 // and their price, a training hall's levels and gold by member, a tavern's room and food, whether a guild wants
 // membership and who sells it, and the stock as last seen.
@@ -2217,10 +2264,20 @@ Json shopsJson(const GameSession &session, const Party &party, const IGameplayWo
             }
         }
 
-        if (const CampaignState::HouseStockState *pStock = party.campaign().houseStockState(house.id))
+        const CampaignState::HouseStockState *pStock = party.campaign().houseStockState(house.id);
+        // Past its refresh time the shop restocks when next entered: what was seen is gone.
+        bool upcoming = false;
+        const bool seen = pStock != nullptr && worldRuntime.gameMinutes() < pStock->nextRefreshGameMinutes
+            && !(pStock->standardStock.empty() && pStock->specialStock.empty() && pStock->spellbookStock.empty());
+
+        if (!seen && HouseServiceRuntime::supportsGeneratedStock(house))
         {
-            // Past its refresh time the shop restocks when next entered: what was seen is gone.
-            if (worldRuntime.gameMinutes() < pStock->nextRefreshGameMinutes)
+            pStock = upcomingStock(party, house, worldRuntime.gameMinutes());
+            upcoming = pStock != nullptr;
+        }
+
+        if (pStock != nullptr)
+        {
             {
                 std::vector<InventoryItem> shelves = pStock->standardStock;
                 shelves.insert(shelves.end(), pStock->specialStock.begin(), pStock->specialStock.end());
@@ -2237,6 +2294,12 @@ Json shopsJson(const GameSession &session, const Party &party, const IGameplayWo
                 {
                     json["spellbooks"] = std::move(spellbooks);
                     sells = true;
+                }
+
+                // Rolled ahead: what the shelves will hold when the party next walks in.
+                if (upcoming && (json.contains("stock") || json.contains("spellbooks")))
+                {
+                    json["stock_not_seen_yet"] = true;
                 }
             }
         }
@@ -2313,11 +2376,402 @@ Json spellsJson(const GameSession &session, const Party &party)
     return schools;
 }
 
+// The loaded map's own script, read once per script (analyseMcpEventScript).
+const std::map<uint32_t, McpScriptEventFacts> &mapScriptEvents(const MapAssetInfo &map)
+{
+    static uint64_t cachedId = 0;
+    static std::map<uint32_t, McpScriptEventFacts> cached;
+    const std::optional<ScriptedEventProgram> &program = map.localEventProgram;
+
+    if (!program || !program->luaSourceText())
+    {
+        static const std::map<uint32_t, McpScriptEventFacts> none;
+        return none;
+    }
+
+    if (program->cacheId() != cachedId || cached.empty())
+    {
+        cachedId = program->cacheId();
+        cached = analyseMcpEventScript(*program->luaSourceText(), "RegisterEvent");
+    }
+
+    return cached;
+}
+
+// Whether the map tools may place things on this map: its assets are the loaded map's.
+bool isLoadedMap(const GameSession &session, const MapAssetInfo *pMap)
+{
+    return pMap != nullptr && lowerCopy(pMap->map.fileName) == lowerCopy(session.currentMapFileName());
+}
+
+// What is alive on the map, by kind, the nearest kind first.
+Json mapMonstersJson(const GameSession &session, const IGameplayWorldRuntime &worldRuntime)
+{
+    struct Group
+    {
+        size_t count = 0;
+        size_t hostile = 0;
+        size_t alerted = 0;
+        double nearest = std::numeric_limits<double>::max();
+        double nearestX = 0.0;
+        double nearestY = 0.0;
+        int lowestHp = std::numeric_limits<int>::max();
+        int highestHp = 0;
+    };
+
+    const MonsterTable &monsters = session.data().monsterTable();
+    std::map<int16_t, Group> groups;
+
+    for (size_t actorIndex = 0; actorIndex < worldRuntime.mapActorCount(); ++actorIndex)
+    {
+        GameplayRuntimeActorState actor;
+
+        if (!worldRuntime.actorRuntimeState(actorIndex, actor) || actor.isDead || actor.currentHp <= 0)
+        {
+            continue;
+        }
+
+        Group &group = groups[actor.monsterId];
+        ++group.count;
+        group.hostile += actor.hostileToParty ? 1 : 0;
+        group.alerted += actor.hostileToParty && actor.hasDetectedParty ? 1 : 0;
+        group.lowestHp = std::min(group.lowestHp, actor.currentHp);
+        group.highestHp = std::max(group.highestHp, actor.currentHp);
+        const double distance = std::hypot(double(actor.preciseX) - double(worldRuntime.partyX()),
+            double(actor.preciseY) - double(worldRuntime.partyY()));
+
+        if (distance < group.nearest)
+        {
+            group.nearest = distance;
+            group.nearestX = actor.preciseX;
+            group.nearestY = actor.preciseY;
+        }
+    }
+
+    std::vector<std::pair<double, Json>> placed;
+
+    for (const auto &[monsterId, group] : groups)
+    {
+        const MonsterTable::MonsterStatsEntry *pStats = monsters.findStatsById(monsterId);
+        Json json = pStats != nullptr ? mcpMonsterJson(monsters, *pStats, &session.data().itemTable())
+                                      : Json{{"name", "monster " + std::to_string(monsterId)}};
+        json["alive"] = group.count;
+
+        if (group.hostile > 0)
+        {
+            json["hostile"] = group.hostile;
+        }
+
+        if (group.alerted > 0)
+        {
+            json["have_seen_the_party"] = group.alerted;
+        }
+
+        if (pStats != nullptr && group.lowestHp < pStats->hitPoints)
+        {
+            json["hp_now"] = std::to_string(group.lowestHp) + "-" + std::to_string(group.highestHp);
+        }
+
+        Json nearest = Json::object();
+        addBearing(nearest, worldRuntime, group.nearestX, group.nearestY);
+        json["nearest"] = std::move(nearest);
+        placed.emplace_back(group.nearest, std::move(json));
+    }
+
+    std::stable_sort(placed.begin(), placed.end(), [](const auto &left, const auto &right)
+    {
+        return left.first < right.first;
+    });
+    Json list = Json::array();
+
+    for (auto &[distance, json] : placed)
+    {
+        list.push_back(std::move(json));
+    }
+
+    return list;
+}
+
+Json lootItemJson(const Party &party, const GameplayChestItemState &item)
+{
+    if (item.isGold)
+    {
+        return {{"gold", item.goldAmount}};
+    }
+
+    Json json = itemJson(party, item.item);
+
+    if (item.quantity > 1)
+    {
+        json["quantity"] = item.quantity;
+    }
+
+    return json;
+}
+
+// The map's chests with their contents, and the items lying about.
+Json mapLootJson(
+    const GameSession &session, const Party &party, const IGameplayWorldRuntime &worldRuntime, const MapAssetInfo *pMap)
+{
+    Json json = Json::object();
+    const MapStatsEntry *pEntry = currentMapEntry(session);
+
+    if (pEntry != nullptr && pEntry->disarmDifficulty > 0)
+    {
+        // ChestRuntime partyDisarmsChestTrap: the best Disarm Traps value against twice the map's difficulty.
+        const int needed = pEntry->disarmDifficulty * 2;
+        const int best = party.bestPartyWideUtilitySkillValue("DisarmTraps");
+        json["traps"] = {
+            {"disarm_value_needed", needed},
+            {"party_best_disarm_value", best},
+            {"party_disarms_them", best >= needed},
+            {"damage", std::to_string(pEntry->trapDamageD20DiceCount) + "d20"},
+        };
+    }
+
+    // Where each chest is: the faces and objects whose event opens it.
+    std::map<uint32_t, EventPoint> chestPoints;
+    std::map<uint32_t, std::string> chestNames;
+
+    if (isLoadedMap(session, pMap))
+    {
+        const std::map<uint16_t, EventPoint> points = mapEventPoints(*pMap);
+
+        for (const auto &[eventId, facts] : mapScriptEvents(*pMap))
+        {
+            const auto point = points.find(uint16_t(eventId));
+
+            for (uint32_t chestId : facts.opensChests)
+            {
+                if (point != points.end() && point->second.count > 0)
+                {
+                    chestPoints[chestId].add(point->second.x / point->second.count,
+                        point->second.y / point->second.count);
+                }
+
+                if (!facts.title.empty())
+                {
+                    chestNames[chestId] = facts.title;
+                }
+            }
+        }
+    }
+
+    std::vector<std::pair<double, Json>> chestsPlaced;
+
+    for (const GameplayChestViewState &view : worldRuntime.peekChestViews())
+    {
+        const bool opened = (view.flags & uint16_t(EvtChestFlag::Opened)) != 0;
+
+        if (view.items.empty() && view.hiddenItems.empty() && !chestPoints.contains(view.chestId))
+        {
+            continue;
+        }
+
+        Json chest = {{"chest", view.chestId}};
+
+        if (const auto name = chestNames.find(view.chestId); name != chestNames.end())
+        {
+            chest["name"] = name->second;
+        }
+
+        if ((view.flags & uint16_t(EvtChestFlag::Trapped)) != 0)
+        {
+            chest["trapped"] = true;
+        }
+
+        if (opened)
+        {
+            chest["opened"] = true;
+        }
+
+        Json items = Json::array();
+        uint32_t gold = 0;
+
+        for (const GameplayChestItemState &item : view.items)
+        {
+            if (item.isGold)
+            {
+                gold += item.goldAmount;
+                continue;
+            }
+
+            items.push_back(lootItemJson(party, item));
+        }
+
+        if (gold > 0)
+        {
+            chest["gold"] = gold;
+        }
+
+        for (const GameplayChestItemState &item : view.hiddenItems)
+        {
+            Json hidden = lootItemJson(party, item);
+            hidden["hidden"] = true;
+            items.push_back(std::move(hidden));
+        }
+
+        chest["items"] = std::move(items);
+        double distance = std::numeric_limits<double>::max();
+
+        if (const auto point = chestPoints.find(view.chestId); point != chestPoints.end() && point->second.count > 0)
+        {
+            const double x = point->second.x / point->second.count;
+            const double y = point->second.y / point->second.count;
+            addBearing(chest, worldRuntime, x, y);
+            distance = std::hypot(x - double(worldRuntime.partyX()), y - double(worldRuntime.partyY()));
+        }
+
+        chestsPlaced.emplace_back(distance, std::move(chest));
+    }
+
+    std::stable_sort(chestsPlaced.begin(), chestsPlaced.end(), [](const auto &left, const auto &right)
+    {
+        return left.first < right.first;
+    });
+    Json chests = Json::array();
+
+    for (auto &[distance, chest] : chestsPlaced)
+    {
+        chests.push_back(std::move(chest));
+    }
+
+    json["chests"] = std::move(chests);
+    std::vector<GameplayWorldItemPresentationState> worldItems;
+    worldRuntime.collectWorldItemPresentationStates(worldItems);
+    std::vector<std::pair<double, Json>> itemsPlaced;
+
+    for (const GameplayWorldItemPresentationState &worldItem : worldItems)
+    {
+        const std::optional<size_t> index = worldRuntime.worldItemIndexOfKey(worldItem.key);
+        GameplayWorldItemInspectState inspect;
+        Json item = Json::object();
+
+        if (index && worldRuntime.worldItemInspectState(*index, inspect))
+        {
+            if (inspect.droppedByPlayer)
+            {
+                continue;
+            }
+
+            item = inspect.isGold ? Json{{"gold", inspect.goldAmount}} : itemJson(party, inspect.item);
+        }
+        else if (const ItemDefinition *pItem = party.itemTable() != nullptr ? party.itemTable()->get(worldItem.itemId)
+                                                                           : nullptr)
+        {
+            item["name"] = Engine::localize(pItem->name);
+        }
+        else
+        {
+            continue;
+        }
+
+        addBearing(item, worldRuntime, worldItem.x, worldItem.y);
+        itemsPlaced.emplace_back(std::hypot(double(worldItem.x) - double(worldRuntime.partyX()),
+            double(worldItem.y) - double(worldRuntime.partyY())), std::move(item));
+    }
+
+    std::stable_sort(itemsPlaced.begin(), itemsPlaced.end(), [](const auto &left, const auto &right)
+    {
+        return left.first < right.first;
+    });
+    Json ground = Json::array();
+
+    for (auto &[distance, item] : itemsPlaced)
+    {
+        ground.push_back(std::move(item));
+    }
+
+    json["on_the_ground"] = std::move(ground);
+    return json;
+}
+
+// The map's scripted things besides its houses' doors: what each is called, where it is, what it says and its script.
+Json mapEventsJson(const GameSession &session, const IGameplayWorldRuntime &worldRuntime, const MapAssetInfo *pMap)
+{
+    constexpr size_t MaxScriptLength = 1200;
+
+    if (!isLoadedMap(session, pMap))
+    {
+        return Json::array();
+    }
+
+    const std::map<uint16_t, EventPoint> points = mapEventPoints(*pMap);
+    std::vector<std::pair<double, Json>> placed;
+
+    for (const auto &[eventId, facts] : mapScriptEvents(*pMap))
+    {
+        const std::optional<ScriptedEventProgram::ContextActionMetadata> metadata =
+            eventMetadata(*pMap, uint16_t(eventId));
+
+        if (metadata && metadata->kind == "enter_house")
+        {
+            continue;
+        }
+
+        Json json = {{"event", eventId}};
+
+        if (!facts.title.empty())
+        {
+            json["name"] = facts.title;
+        }
+
+        if (metadata && !metadata->kind.empty())
+        {
+            json["kind"] = metadata->kind;
+        }
+
+        if (!facts.messages.empty())
+        {
+            json["says"] = facts.messages;
+        }
+
+        std::string script;
+
+        for (const std::string &statement : facts.statements)
+        {
+            script += (script.empty() ? "" : "\n") + statement;
+        }
+
+        json["script"] = script.size() > MaxScriptLength ? script.substr(0, MaxScriptLength) + "..." : script;
+        double distance = std::numeric_limits<double>::max();
+
+        if (const auto point = points.find(uint16_t(eventId)); point != points.end() && point->second.count > 0)
+        {
+            const double x = point->second.x / point->second.count;
+            const double y = point->second.y / point->second.count;
+            addBearing(json, worldRuntime, x, y);
+            distance = std::hypot(x - double(worldRuntime.partyX()), y - double(worldRuntime.partyY()));
+        }
+        else
+        {
+            // Run by the map itself (on entering, on a timer) or by another event.
+            json["no_place"] = true;
+        }
+
+        placed.emplace_back(distance, std::move(json));
+    }
+
+    std::stable_sort(placed.begin(), placed.end(), [](const auto &left, const auto &right)
+    {
+        return left.first < right.first;
+    });
+    Json list = Json::array();
+
+    for (auto &[distance, json] : placed)
+    {
+        list.push_back(std::move(json));
+    }
+
+    return list;
+}
+
 nlohmann::json buildMcpGameState(
     const GameSession &session,
     const IGameplayWorldRuntime *pWorldRuntime,
     const MapAssetInfo *pMap,
-    const std::string &worldId)
+    const std::string &worldId,
+    const std::set<std::string> &wantedKeys)
 {
     if (pWorldRuntime == nullptr)
     {
@@ -2355,8 +2809,17 @@ nlohmann::json buildMcpGameState(
         {"notes", notesJson(session, party)},
         {"map", currentMapJson(session, party, *pWorldRuntime, pMap)},
         {"shops", shopsJson(session, party, *pWorldRuntime)},
+        {"map_monsters", mapMonstersJson(session, *pWorldRuntime)},
+        {"map_events", mapEventsJson(session, *pWorldRuntime, pMap)},
         {"spells", spellsJson(session, party)},
     };
+
+    // Rolling every chest's contents takes some twenty milliseconds on a town map: only for a call that asked.
+    if (wantedKeys.contains("map_loot"))
+    {
+        state["map_loot"] = mapLootJson(session, party, *pWorldRuntime, pMap);
+    }
+
     Json trainers = trainersJson(session, party, *pWorldRuntime);
 
     if (!trainers.is_null())
@@ -2374,7 +2837,7 @@ void publishMcpGameState(
     const MapAssetInfo *pMap,
     const std::string &worldId)
 {
-    server.publishState(buildMcpGameState(session, pWorldRuntime, pMap, worldId));
+    server.publishState(buildMcpGameState(session, pWorldRuntime, pMap, worldId, server.takeWantedStateKeys()));
 }
 
 void publishMcpConsoleCommands(McpServer &server, const DebugConsole &console)

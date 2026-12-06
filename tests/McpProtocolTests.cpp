@@ -68,7 +68,10 @@ std::shared_ptr<const Json> loadedState()
             {{"members", Json::array({{{"position", 1}, {"name", "Zoltan"}}, {{"position", 2}, {"name", "Serena"}}})},
                 {"pouches", {{"quest", Json::array()}}}}},
         {"quests",
-            {{"journal_tabs", Json::array({{{"tab", "Enroth"}, {"party_is_here", true}, {"quests", Json::array()}}})},
+            {{"journal_tabs",
+                    Json::array({{{"tab", "Enroth"},
+                        {"party_is_here", true},
+                        {"quests", Json::array({{{"qbit", 1107}, {"text", "Find the Combination."}}})}}})},
                 {"objectives_done", 0},
                 {"set_qbits", Json::array({7, 90})}}},
         {"notes", {{"autonotes", Json::object()}, {"map_notes", Json::array()}}},
@@ -82,7 +85,54 @@ std::shared_ptr<const Json> loadedState()
             {{"Air Magic",
                     Json::array({{{"name", "Wizard Eye"}, {"needs", "Normal"}}, {{"name", "Fly"}, {"needs", "Master"}}})},
                 {"Water Magic", Json::array({{{"name", "Town Portal"}, {"needs", "Master"}}})}}},
+        {"map_events",
+            Json::array({
+                {{"event", 109}, {"name", "Well"}, {"script", "AddValue(Gold, 100)"}},
+                {{"event", 101}, {"name", "Door"}, {"script", "RemoveItem(2109) -- Key to Goblinwatch"}},
+            })},
         {"trainers", trainersState()},
+    });
+}
+
+// The lookup data, as McpReference builds it.
+std::shared_ptr<const Json> referenceData()
+{
+    Json monsters = Json::array();
+
+    for (int index = 0; index < 20; ++index)
+    {
+        monsters.push_back({{"name", "Goblin " + std::to_string(index)}, {"level", index}});
+    }
+
+    monsters.push_back({{"name", "Medusa"}, {"blows_inflict", "stone"}});
+    return std::make_shared<const Json>(Json{
+        {"world", "mm6"},
+        {"monsters", std::move(monsters)},
+        {"items",
+            Json::array({
+                {{"name", "Longsword"}, {"damage", "3d3"}, {"worlds", Json::array({"mm6"})}},
+                {{"name", "Longsword"}, {"damage", "3d4"}, {"worlds", Json::array({"mm7"})}},
+                {{"name", "Horseshoe"}},
+            })},
+        {"npcs", Json::array({{{"name", "Janice"}, {"at", Json::array({"Town Hall, New Sorpigal"})}, {"world", "mm6"}}})},
+        {"quests",
+            Json::array({{{"qbit", 1107},
+                {"text", "Find the Combination."},
+                {"given_by", Json::array({{{"topic", "Goblinwatch"}}})},
+                {"ended_by", Json::array({{{"gives", {{"gold", 2000}}}}})}}})},
+        {"maps",
+            Json::array({
+                {{"name", "New Sorpigal"}, {"file", "oute3.odm"}, {"world", "mm6"}, {"kind", "outdoor"},
+                    {"treasure_level", 1}},
+                {{"name", "Harmondale"}, {"file", "out02.odm"}, {"world", "mm7"}, {"kind", "outdoor"}},
+            })},
+        {"potions", Json::array({{{"potion", "Cure Wounds"}, {"mix", Json::array({"Red + Red"})}}})},
+        {"enchantments", Json::array({{{"name", "of Might"}, {"type", "standard"}}})},
+        {"hirelings", Json::array({{{"profession", "Gate Master"}, {"weekly_cost", 2000}}})},
+        {"spell_texts", {{"fly", {{"description", "Lets the party fly."}}}}},
+        {"map_scripts",
+            Json::array({{{"map", "Goblinwatch"}, {"file", "6d01.blv"}, {"event", 12}, {"name", "Chest"},
+                {"script", "AddValue(InventoryItem(2163), 2163) -- Goblinwatch Code"}}})},
     });
 }
 
@@ -95,6 +145,17 @@ McpGameHandlers freshStateHandlers(std::shared_ptr<const Json> pState = loadedSt
         view.pState = pState;
         view.fresh = true;
         return view;
+    };
+    return handlers;
+}
+
+McpGameHandlers referenceHandlers()
+{
+    McpGameHandlers handlers = freshStateHandlers();
+    const std::shared_ptr<const Json> pReference = referenceData();
+    handlers.reference = [pReference]()
+    {
+        return pReference;
     };
     return handlers;
 }
@@ -136,10 +197,12 @@ TEST_CASE("Mcp tools/list names every tool with a schema and truthful annotation
     McpGameHandlers handlers = freshStateHandlers();
     const Json response = respond(request(3, "tools/list"), handlers);
     const Json &tools = response["result"]["tools"];
-    CHECK(tools.size() == 12);
+    CHECK(tools.size() == 24);
 
     for (const char *pName : {"get_overview", "get_party", "get_inventory", "get_quests", "get_notes", "get_map",
-             "get_shops", "get_spells", "find_trainers", "take_screenshot", "list_console_commands", "run_console_command"})
+             "get_shops", "get_spells", "find_trainers", "take_screenshot", "list_console_commands", "run_console_command",
+             "get_map_monsters", "get_map_loot", "get_map_events", "lookup_monster", "lookup_item", "find_npc",
+             "lookup_quest", "get_world_maps", "search_map_scripts", "lookup_potion", "lookup_enchantment", "lookup_hireling"})
     {
         const Json *pTool = findTool(tools, pName);
         REQUIRE_MESSAGE(pTool != nullptr, pName);
@@ -550,4 +613,93 @@ TEST_CASE("Mcp list_console_commands returns the game's list")
     const Json response = respond(toolCall(2, "list_console_commands"), handlers);
     CHECK(response["result"]["isError"] == false);
     CHECK(Json::parse(resultText(response))[0]["name"] == "loc");
+}
+
+TEST_CASE("Mcp lookup tools search the lookup data by name and text")
+{
+    const McpGameHandlers handlers = referenceHandlers();
+
+    // Before a game is loaded there is nothing to look in.
+    const Json early = respond(toolCall(70, "lookup_monster", {{"name", "goblin"}}), freshStateHandlers());
+    CHECK(early["result"]["isError"] == false);
+    CHECK(resultText(early).find("once a game is loaded") != std::string::npos);
+
+    // Hundreds of monsters: a filter is needed.
+    CHECK(respond(toolCall(71, "lookup_monster"), handlers)["result"]["isError"] == true);
+
+    const Json medusa = Json::parse(resultText(respond(toolCall(72, "lookup_monster", {{"text", "STONE"}}), handlers)));
+    REQUIRE(medusa.size() == 1);
+    CHECK(medusa[0]["name"] == "Medusa");
+
+    // More matches than the limit come back as names.
+    const Json goblins = Json::parse(resultText(respond(toolCall(73, "lookup_monster", {{"name", "goblin"}}), handlers)));
+    CHECK(goblins["matches"] == 20);
+    CHECK(goblins["names"].size() == 20);
+    const Json allGoblins = Json::parse(resultText(
+        respond(toolCall(74, "lookup_monster", {{"name", "goblin"}, {"limit", 50}}), handlers)));
+    CHECK(allGoblins.size() == 20);
+    CHECK(allGoblins[3]["level"] == 3);
+
+    CHECK(resultText(respond(toolCall(75, "lookup_monster", {{"name", "dragon"}}), handlers)).find("Nothing matches")
+        != std::string::npos);
+}
+
+TEST_CASE("Mcp lookup tools keep to the world being played unless asked")
+{
+    const McpGameHandlers handlers = referenceHandlers();
+    const Json here = Json::parse(resultText(respond(toolCall(76, "lookup_item", {{"name", "longsword"}}), handlers)));
+    REQUIRE(here.size() == 1);
+    CHECK(here[0]["damage"] == "3d3");
+    const Json everywhere = Json::parse(resultText(
+        respond(toolCall(77, "lookup_item", {{"name", "longsword"}, {"all_worlds", true}}), handlers)));
+    CHECK(everywhere.size() == 2);
+
+    // An item of every world has no worlds list.
+    CHECK(Json::parse(resultText(respond(toolCall(78, "lookup_item", {{"name", "horse"}}), handlers))).size() == 1);
+
+    // The atlas: every map of this world, briefly; a named one in full.
+    const Json atlas = Json::parse(resultText(respond(toolCall(79, "get_world_maps"), handlers)));
+    REQUIRE(atlas.size() == 1);
+    CHECK(atlas[0]["file"] == "oute3.odm");
+    CHECK_FALSE(atlas[0].contains("treasure_level"));
+    const Json town = Json::parse(resultText(respond(toolCall(80, "get_world_maps", {{"name", "oute3"}}), handlers)));
+    CHECK(town[0]["treasure_level"] == 1);
+
+    CHECK(Json::parse(resultText(respond(toolCall(81, "lookup_potion"), handlers)))[0]["potion"] == "Cure Wounds");
+    CHECK(Json::parse(resultText(respond(toolCall(82, "lookup_hireling", {{"name", "gate"}}), handlers)))[0]
+              ["weekly_cost"] == 2000);
+    CHECK(Json::parse(resultText(respond(toolCall(83, "find_npc", {{"text", "town hall"}}), handlers)))[0]["name"]
+        == "Janice");
+    CHECK(Json::parse(resultText(respond(toolCall(91, "search_map_scripts", {{"name", "6d01"}, {"text", "code"}}),
+        handlers)))[0]["event"] == 12);
+    CHECK(Json::parse(resultText(respond(toolCall(84, "lookup_quest", {{"text", "1107"}}), handlers)))[0]["qbit"]
+        == 1107);
+}
+
+TEST_CASE("Mcp get_quests and get_spells add what the lookup data knows")
+{
+    const McpGameHandlers handlers = referenceHandlers();
+    const Json quests = Json::parse(resultText(respond(toolCall(85, "get_quests"), handlers)));
+    const Json &quest = quests["journal_tabs"][0]["quests"][0];
+    CHECK(quest["ended_by"][0]["gives"]["gold"] == 2000);
+    CHECK(quest["given_by"][0]["topic"] == "Goblinwatch");
+
+    // Without lookup data the journal's own lines stay.
+    const Json plain = Json::parse(resultText(respond(toolCall(86, "get_quests"), freshStateHandlers())));
+    CHECK_FALSE(plain["journal_tabs"][0]["quests"][0].contains("ended_by"));
+
+    const Json fly = Json::parse(resultText(respond(toolCall(87, "get_spells", {{"spell", "fly"}}), handlers)));
+    CHECK(fly["Air Magic"][0]["description"] == "Lets the party fly.");
+    const Json all = Json::parse(resultText(respond(toolCall(88, "get_spells"), handlers)));
+    CHECK_FALSE(all["Air Magic"][1].contains("description"));
+}
+
+TEST_CASE("Mcp get_map_events narrows by text")
+{
+    const McpGameHandlers handlers = freshStateHandlers();
+    CHECK(Json::parse(resultText(respond(toolCall(89, "get_map_events"), handlers))).size() == 2);
+    const Json keyed = Json::parse(resultText(respond(toolCall(90, "get_map_events", {{"text", "key goblinwatch"}}),
+        handlers)));
+    REQUIRE(keyed.size() == 1);
+    CHECK(keyed[0]["event"] == 101);
 }

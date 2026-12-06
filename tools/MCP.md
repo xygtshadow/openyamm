@@ -51,12 +51,24 @@ Most answers are compact JSON with empty and default fields left out; arguments 
 | `get_overview` | none | World, ruleset, map, position and facing, date, gold, food, reputation, party spells, followers, a line per member. Start here. |
 | `get_party` | `member` (position counted from 1, as a number or text, or part of a name) | Character sheets: level, experience to the next level and whether they can train, skill points, stats, resistances, every skill with its mastery, the class's cap now and after promotion and what the next mastery needs, learnable skills, promotions ahead, spells, buffs, Lloyd's Beacons, awards. |
 | `get_inventory` | `member` | Equipped items by slot, backpack, shared pouches. An identified item also has its skill, damage dice or armour, and value. |
-| `get_quests` | `include_qbits` | Current quests by journal tab (with QBit ids), story chapters reached, objectives and stories finished; optionally every set QBit. |
+| `get_quests` | `include_qbits` | Current quests by journal tab (with QBit ids), each with who gave it and how it ends (who to see, what they ask for and pay), story chapters reached, objectives and stories finished; optionally every set QBit. |
 | `get_notes` | none | Autonotes by category and map notes. |
 | `get_map` | none | The current map, nearest first with compass direction and distance: houses (hours, people to talk to with the topics each offers, coach and boat routes), entrances and exits, fountains/wells/obelisks/shrines, edges, its monsters. |
-| `get_shops` | `house` (part of a name or type) | The map's houses that sell or teach, with this party's prices: skills taught and their price, training by member (level reached, gold) and the hall's level limit, a tavern's room and food, whether a guild is members only and who sells the membership, and the stock and spellbooks of shops the party has been in since they restocked. |
-| `get_spells` | `school`, `spell` (parts of names) | Each magic school's spells: the mastery needed, the spell point cost, who knows it. |
+| `get_shops` | `house` (part of a name or type) | The map's houses that sell or teach, with this party's prices: skills taught and their price, training by member (level reached, gold) and the hall's level limit, a tavern's room and food, whether a guild is members only and who sells the membership, and every shop's stock and guild's spellbooks: as seen, or (`stock_not_seen_yet`) rolled ahead as the shop will have them when next entered. |
+| `get_spells` | `school`, `spell` (parts of names) | Each magic school's spells: the mastery needed, the spell point cost, who knows it; with `spell` also its description, what each mastery adds, damage and recovery. |
 | `find_trainers` | `skill` (required), `mastery`, `all_continents`, `include_unfound` | Shops that sell the skill and the Expert/Master/Grandmaster trainers with map, price, nearness and the skill level needed, plus how far each member is. Trainers you have not met stay hidden, as in the journal, unless `include_unfound`. |
+| `get_map_monsters` | none | What is alive on the map by kind, nearest first: how many, how many hostile, where the nearest is, and the kind's numbers (level, hp, ac, attacks, spells, what its blows inflict, resistances, loot). |
+| `get_map_loot` | none | Every chest of the map with where it is, whether it is trapped or opened, and what it holds or will hold (random items rolled as the game will roll them), the items on the ground, and the map's traps against the party's Disarm Traps. |
+| `get_map_events` | `text` | The map's scripted things besides house doors (levers, wells, fountains, teleporters, traps, chests) with where each is, what it says and its script as written. |
+| `lookup_monster` | `name`, `text`, `all_worlds`, `limit` | Monsters of the game's tables with their numbers and the outdoor maps they roam. |
+| `lookup_item` | same | Items: kind, skill, dice or armour, value, rarity, description, and where one is found (`found`: the chest it is placed in, the script or person that hands it out). |
+| `find_npc` | same | People: where they are, and per topic what it says, the quest it starts or ends, what it asks for, takes and gives, and its script. |
+| `lookup_quest` | same | Journal quests: who gives each and every way it ends, with who, what they ask for and what they pay. |
+| `get_world_maps` | same | Without arguments an atlas (name, file, edges); with `name` or `text` full entries: treasure level, traps, respawn, encounters, where doors lead, the items placed in its chests, houses with people, skills, hours and coach or boat routes. |
+| `search_map_scripts` | same (`name` is the map) | The scripted things of every map of the world being played, with their scripts. |
+| `lookup_potion` | same | What mixes into each potion and what it does. |
+| `lookup_enchantment` | same | Standard and special item enchantments. |
+| `lookup_hireling` | same | Hireling professions: what each does and costs. |
 | `take_screenshot` | `max_size` (256-3840, default 1280), `png` | The screen as a JPEG (PNG on request). |
 | `list_console_commands` | none | The debug console's commands and which only read. |
 | `run_console_command` | `command` | One debug console line, as if typed; its output. |
@@ -65,6 +77,13 @@ Typical sizes (text of the answer) on a level-50 five-member MAW party: overview
 five 15 KB), inventory 16 KB (one member 1.3 KB), quests 0.4 KB, map 0.5-6 KB, `find_trainers` about 1 KB, a
 1280x720 JPEG screenshot 70-175 KB. `get_shops` is about 4 KB for a town with one shop's stock seen, and
 `get_spells` 7 KB for every school (0.7 KB for one).
+
+The lookup tools (`lookup_*`, `find_npc`, `get_world_maps`, `search_map_scripts`) read the game's own tables and
+event scripts, never the party, so they tell everything: they are spoilers by design. `name` matches the entry's
+name, `text` takes words that must all appear anywhere in the entry, and both keep to the world being played unless
+`all_worlds` is set. Up to `limit` matches (12) come back in full, more as names only. What a script does is read
+from its text without running it and without following its branches: an event that pays only when the party has an
+item lists both the item (`needs`) and the pay (`gives`), and the `script` field shows the conditions.
 
 ## Control
 
@@ -106,6 +125,12 @@ game day and time, and when it was written.
   (`game/gameplay/HouseInteraction.*`), which prices as the house's own menu does.
 - `game/mcp/McpProtocol.*`: JSON-RPC and MCP (initialize, ping, tools/list, tools/call), the tool list with its
   descriptions and the server instructions, and the arguments' filtering. No game or network code.
+- `game/mcp/McpReference.*`: the lookup data, built once per world, ruleset and language (about 45 ms) and handed
+  over with `McpServer::setReference`: the tables as JSON, the global script and every map's script of the world read
+  as text (`analyseMcpEventScript`), and the items placed in chests read from the maps' `.scene.yml`. A lookup tool
+  is a `ToolKind::Reference` definition with its key; the search is in `callReferenceTool`.
+- A state key that is costly to make (`map_loot` rolls every chest: 20 ms) is made only for a call that asked:
+  `callStateTool` notes its key (`noteStateKey`), `takeWantedStateKeys` gives the keys to `buildMcpGameState`.
 - Adding a state tool: put its key into `buildMcpGameState`, add a `ToolDefinition` to `Tools` in `McpProtocol.cpp`
   (description, `ToolKind::State`, the key, the argument schema), narrow its answer by its arguments in
   `McpProtocol.cpp` if it has any, and extend `tests/McpProtocolTests.cpp` (it checks the tool list too).

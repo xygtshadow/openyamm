@@ -20,6 +20,7 @@ extern "C"
 #include <optional>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 
 namespace OpenYAMM::Game
 {
@@ -338,6 +339,9 @@ struct McpServer::Impl
     std::condition_variable commandChanged;
     std::shared_ptr<const nlohmann::json> pState;
     std::shared_ptr<const nlohmann::json> pConsoleCommands;
+    std::shared_ptr<const nlohmann::json> pReference;
+    // State keys asked for since the game last took them.
+    std::set<std::string> wantedStateKeys;
     // Tool calls number their requests; the game publishes for every request made so far.
     uint64_t requestedGeneration = 0;
     uint64_t publishedGeneration = 0;
@@ -523,6 +527,16 @@ bool McpServer::start(int port, std::string &error)
         const std::lock_guard<std::mutex> lock(pImpl->mutex);
         return pImpl->pConsoleCommands;
     };
+    handlers.noteStateKey = [pImpl](const std::string &key)
+    {
+        const std::lock_guard<std::mutex> lock(pImpl->mutex);
+        pImpl->wantedStateKeys.insert(key);
+    };
+    handlers.reference = [pImpl]()
+    {
+        const std::lock_guard<std::mutex> lock(pImpl->mutex);
+        return pImpl->pReference;
+    };
 
     server.Post(EndpointPath, [pImpl, handlers](const httplib::Request &request, httplib::Response &response)
     {
@@ -639,6 +653,12 @@ void McpServer::publishState(nlohmann::json state)
     m_pImpl->published.notify_all();
 }
 
+std::set<std::string> McpServer::takeWantedStateKeys()
+{
+    const std::lock_guard<std::mutex> lock(m_pImpl->mutex);
+    return std::exchange(m_pImpl->wantedStateKeys, {});
+}
+
 std::vector<McpCommand> McpServer::takeCommands()
 {
     std::vector<McpCommand> commands;
@@ -715,5 +735,12 @@ void McpServer::setConsoleCommands(nlohmann::json commands)
     std::shared_ptr<const nlohmann::json> pCommands = std::make_shared<const nlohmann::json>(std::move(commands));
     const std::lock_guard<std::mutex> lock(m_pImpl->mutex);
     m_pImpl->pConsoleCommands = std::move(pCommands);
+}
+
+void McpServer::setReference(nlohmann::json reference)
+{
+    std::shared_ptr<const nlohmann::json> pReference = std::make_shared<const nlohmann::json>(std::move(reference));
+    const std::lock_guard<std::mutex> lock(m_pImpl->mutex);
+    m_pImpl->pReference = std::move(pReference);
 }
 }

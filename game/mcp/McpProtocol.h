@@ -74,6 +74,9 @@ struct McpGameHandlers
 {
     // Asked once per state tool call, never for the protocol's own messages (initialize, tools/list, ping).
     std::function<McpStateView()> state;
+    // Called before state for the key the tool reads, so the game can make the keys it makes only on request
+    // (map_loot). May be empty.
+    std::function<void(const std::string &key)> noteStateKey;
     // run_console_command: one console line.
     std::function<McpCommandResult(const std::string &line)> runConsoleCommand;
     // take_screenshot: the frame, scaled and encoded as asked.
@@ -81,6 +84,8 @@ struct McpGameHandlers
     // list_console_commands: an array of {name, usage, description, read_only, read_only_with_some_arguments}; null
     // while the game has not made its console.
     std::function<std::shared_ptr<const nlohmann::json>()> consoleCommands;
+    // The lookup tools' data (McpReference.h): an object with one key per lookup tool; null until a game is loaded.
+    std::function<std::shared_ptr<const nlohmann::json>()> reference;
     // Console commands that change the game run (settings.ini [mcp] allow_control, OPENYAMM_MCP_CONTROL=1). Only
     // describes it in the tool list and the instructions: runConsoleCommand enforces it.
     bool controlAllowed = false;

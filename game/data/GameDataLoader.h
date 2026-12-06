@@ -104,6 +104,11 @@ public:
     bool ensureActorModelManifest(const Engine::AssetFileSystem &assetFileSystem);
     // Null while actor models are off or before the first map load.
     const std::shared_ptr<const ActorModelManifest> &actorModelManifest() const;
+    // A map's own event script as text, with the active ruleset's overlays, without loading the map (for tools that
+    // read scripts: the MCP server's lookups). Nullopt when the map has none.
+    std::optional<std::string> readMapEventScriptText(
+        const Engine::AssetFileSystem &assetFileSystem,
+        const std::string &mapFileName) const;
     bool load(const Engine::AssetFileSystem &assetFileSystem);
     bool loadCommonForGameplay(const Engine::AssetFileSystem &assetFileSystem);
     bool loadForGameplay(const Engine::AssetFileSystem &assetFileSystem);

@@ -6247,4 +6247,23 @@ void GameDataLoader::applyMergedContinentSettingsToSelectedMap(const Engine::Ass
 
     m_selectedMap->outdoorWeatherProfile = std::move(profile);
 }
+
+std::optional<std::string> GameDataLoader::readMapEventScriptText(
+    const Engine::AssetFileSystem &assetFileSystem,
+    const std::string &mapFileName) const
+{
+    const std::string baseName = mapScriptBaseName(mapFileName);
+    std::string resolvedLuaPath;
+    const std::optional<std::string> luaSource = readFirstExistingText(
+        assetFileSystem,
+        buildLuaScriptPathCandidates(baseName, false),
+        resolvedLuaPath);
+
+    if (!luaSource)
+    {
+        return std::nullopt;
+    }
+
+    return appendLuaScriptOverlays(assetFileSystem, baseName, activeRulesetRoot(), *luaSource, resolvedLuaPath);
+}
 }

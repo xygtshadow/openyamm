@@ -485,6 +485,7 @@ if (OPENYAMM_MCP_SERVER)
     target_sources(openyamm_game PRIVATE
         mcp/McpGameState.cpp
         mcp/McpProtocol.cpp
+        mcp/McpReference.cpp
         mcp/McpServer.cpp
     )
     target_link_libraries(openyamm_game PUBLIC openyamm_mcp_deps)
