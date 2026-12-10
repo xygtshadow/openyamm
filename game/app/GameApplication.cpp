@@ -17283,6 +17283,33 @@ void GameApplication::renderFrame(int width, int height, float mouseWheelDelta, 
         {
             ++m_mainMenuRenderedFrameCount;
         }
+
+        // --load: once the main menu has drawn (its data is loaded by then), load the named save as the console's
+        // loadgame does. Tried once; a failure leaves the player at the main menu.
+        if (renderedMainMenu && !m_config.startupSaveName.empty() && !m_startupSaveLoadTried
+            && m_mainMenuRenderedFrameCount >= 2)
+        {
+            m_startupSaveLoadTried = true;
+            std::filesystem::path path = m_config.startupSaveName;
+
+            // A bare name is a save of the saves folder, with or without its extension.
+            if (isSaveFileStem(m_config.startupSaveName))
+            {
+                const bool hasExtension = toLowerCopy(path.extension().string()) == ".oysav";
+                path = std::filesystem::path("saves") / (m_config.startupSaveName + (hasExtension ? "" : ".oysav"));
+            }
+
+            std::error_code error;
+
+            if (!std::filesystem::is_regular_file(path, error))
+            {
+                std::cerr << "GameApplication: --load: no save " << path.string() << '\n';
+            }
+            else if (!loadSessionFromPath(path))
+            {
+                std::cerr << "GameApplication: --load: could not load " << path.string() << '\n';
+            }
+        }
         handleCompletedPartyDefeatScreen();
         handleCompletedEventMovieScreen();
         handleCompletedWinGameScreen();

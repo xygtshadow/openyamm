@@ -70,6 +70,8 @@ enum class ToolKind
     // Searches its key of the world's lookup data (McpReference.h).
     Reference,
     RunConsoleCommand,
+    // Runs the console command its key names (saves, savegame, loadgame), with the save's name when it takes one.
+    SaveCommand,
     ListConsoleCommands,
     TakeScreenshot,
 };
@@ -86,6 +88,17 @@ struct ToolDefinition
 };
 
 constexpr const char *NoArgumentsSchema = R"({"type":"object","properties":{},"additionalProperties":false})";
+constexpr const char *SaveNameSchema = R"({
+    "type":"object",
+    "properties":{
+        "name":{
+            "type":"string",
+            "description":"The save's file name without .oysav, such as save1: letters, digits, '_', '-' and '.'."
+        }
+    },
+    "required":["name"],
+    "additionalProperties":false
+})";
 constexpr const char *MemberArgumentSchema = R"({
     "type":"object",
     "properties":{
@@ -131,7 +144,7 @@ constexpr const char *TextArgumentSchema = R"({
     "additionalProperties":false
 })";
 
-constexpr std::array<ToolDefinition, 24> Tools = {{
+constexpr std::array<ToolDefinition, 28> Tools = {{
     {
         "get_overview",
         "Where the party is and how it stands: world and ruleset, map (name and file), position (x grows east, y "
@@ -292,10 +305,13 @@ constexpr std::array<ToolDefinition, 24> Tools = {{
     },
     {
         "get_map_monsters",
-        "The monsters and people alive on the party's map right now, grouped by kind, nearest group first: how many, "
-        "how many are hostile, where the nearest is (dir, dist), and the kind's numbers (level, hp, ac, attacks, "
-        "spells, what its blows inflict, resistances and immunities, loot). Use it to judge a fight before the party "
-        "walks into it and to pick the damage type the monsters do not resist.",
+        "The monsters and people alive on the party's map right now. kinds: by kind, nearest first: how many, how "
+        "many are hostile, where the nearest is (dir, dist), and the kind's numbers (level, hp, ac, attacks, spells, "
+        "what its blows inflict, resistances and immunities, loot). hostile_camps: the hostile monsters that stand "
+        "together, nearest camp first: where its middle is, what is in it, its highest level and the experience it "
+        "is worth. Also the experience of everything hostile and after how many days the map respawns. Use it to "
+        "judge a fight before the party walks into it, to plan a sweep, and to pick the damage type the monsters "
+        "do not resist.",
         ToolKind::State,
         "map_monsters",
         NoArgumentsSchema,
@@ -304,8 +320,10 @@ constexpr std::array<ToolDefinition, 24> Tools = {{
         "get_map_loot",
         "What can be picked up on the party's map: every chest with where it is (dir, dist), whether it is trapped "
         "and whether it was opened, and what is in it (what it will hold when opened; random items are rolled the "
-        "way the game will roll them), and the items lying on the ground. Also the map's trap difficulty against the "
-        "party's best Disarm Traps. A full spoiler of the map's treasure.",
+        "way the game will roll them), and the items lying on the ground. traps: whether the party's "
+        "best Disarm Traps opens this map's trapped chests safely (it is certain, not rolled), and if not what a "
+        "trap does: its damage, its kind, whom it hits and each member's chance to avoid it. A full spoiler of the "
+        "map's treasure.",
         ToolKind::State,
         "map_loot",
         NoArgumentsSchema,
@@ -364,10 +382,24 @@ constexpr std::array<ToolDefinition, 24> Tools = {{
         "get_world_maps",
         "The world's maps. Without arguments: each map's name, file, kind and where its edges lead. With name or "
         "text: the full entries, with treasure level, trap difficulty and damage, respawn days, the monsters its "
-        "encounters spawn, and its houses with their type, people, skills taught, training limit, hours and coach "
+        "encounters spawn, monsters_at_start (the monsters placed in the map and what its spawn points make when it "
+        "is first entered or respawns: every tier with level and hp, how many groups of what size, the range of "
+        "hostile levels and of the hostile count; use it to tell whether a dungeon is too hard yet), and its houses with their type, people, skills taught, training limit, hours and coach "
         "or boat routes (destination, days, weekdays). For planning a journey and finding which town has what.",
         ToolKind::Reference,
         "maps",
+        LookupSchema,
+    },
+    {
+        "lookup_mechanics",
+        "The rules of the game. Without arguments: the names of everything it holds. With name or text: the stat "
+        "bonus table (which stat values give which bonus), the experience each level needs, reputation, chest "
+        "traps, which member's skill counts for Disarm, Identify, Repair and Merchant, monster spawn tiers, the "
+        "calendar; every skill with what Normal, Expert, Master and Grandmaster add; every stat as the game "
+        "describes it; every class with its hit and spell points per level and the stat its spell points come "
+        "from. These are this game's rules (the ruleset being played), which differ from the 1998 game's in places.",
+        ToolKind::Reference,
+        "mechanics",
         LookupSchema,
     },
     {
@@ -428,6 +460,31 @@ constexpr std::array<ToolDefinition, 24> Tools = {{
             },
             "additionalProperties":false
         })",
+    },
+    {
+        "list_saves",
+        "The saves folder, newest first: the name load_game takes, the save's own name, its map, the game's day and "
+        "time of day, and when it was written. Works at the main menu too.",
+        ToolKind::SaveCommand,
+        "saves",
+        NoArgumentsSchema,
+    },
+    {
+        "save_game",
+        "Writes a named save (saves/<name>.oysav) at once, without the save screen; a save of that name is "
+        "overwritten. Needs control (OPENYAMM_MCP_CONTROL=1 or [mcp] allow_control). Does not mark the playthrough "
+        "as assisted. Only when the player asks.",
+        ToolKind::SaveCommand,
+        "savegame",
+        SaveNameSchema,
+    },
+    {
+        "load_game",
+        "Loads a save by the name list_saves gives, from the main menu too. What was not saved in the game being "
+        "played is lost. Needs control. Only when the player asks.",
+        ToolKind::SaveCommand,
+        "loadgame",
+        SaveNameSchema,
     },
     {
         "list_console_commands",
@@ -870,7 +927,8 @@ Json callReferenceTool(const ToolDefinition &tool, const Json &arguments, const 
     const bool allWorlds = boolArgument(arguments, "all_worlds");
     const std::string world = pReference->value("world", std::string());
     const char *pNameField = lookupNameField(key);
-    const bool listsAll = key == "maps" || key == "potions" || key == "enchantments" || key == "hirelings";
+    const bool listsAll = key == "maps" || key == "potions" || key == "enchantments" || key == "hirelings"
+        || key == "mechanics";
     size_t limit = 12;
 
     if (arguments.contains("limit") && arguments["limit"].is_number_integer())
@@ -1307,6 +1365,46 @@ Json callTool(const ToolDefinition &tool, const Json &arguments, const McpGameHa
 
         return toolTextResult(result.text.empty() ? std::string("(no output)") : result.text, false);
     }
+    case ToolKind::SaveCommand:
+    {
+        std::string line = tool.pStateKey;
+
+        if (line != "saves")
+        {
+            const std::string name =
+                arguments.contains("name") && arguments["name"].is_string() ? arguments["name"].get<std::string>()
+                                                                            : std::string();
+            // The name goes into a console line: nothing that would end the word or the command (' ', ';').
+            const bool plain = !name.empty() && name != "." && name != ".."
+                && std::all_of(name.begin(), name.end(), [](unsigned char character)
+                {
+                    return std::isalnum(character) || character == '_' || character == '-' || character == '.';
+                });
+
+            if (!plain)
+            {
+                return toolTextResult(
+                    "Give the save's name in \"name\": letters, digits, '_', '-' and '.' only (list_saves names "
+                    "them).", true);
+            }
+
+            line += " " + name;
+        }
+
+        if (!handlers.runConsoleCommand)
+        {
+            return toolTextResult("This game does not run console commands.", true);
+        }
+
+        const McpCommandResult result = handlers.runConsoleCommand(line);
+
+        if (std::optional<Json> problem = commandProblem(result))
+        {
+            return std::move(*problem);
+        }
+
+        return toolTextResult(result.text.empty() ? std::string("(no output)") : result.text, false);
+    }
     case ToolKind::TakeScreenshot:
     {
         McpScreenshotRequest request;
@@ -1363,7 +1461,8 @@ Json toolList(bool controlAllowed)
     {
         std::string description = tool.pDescription;
         // The console line changes the game only when control is on.
-        const bool readOnly = tool.kind != ToolKind::RunConsoleCommand || !controlAllowed;
+        const bool changesSaves = tool.kind == ToolKind::SaveCommand && std::string_view(tool.pStateKey) != "saves";
+        const bool readOnly = (tool.kind != ToolKind::RunConsoleCommand && !changesSaves) || !controlAllowed;
         Json annotations = {{"readOnlyHint", readOnly}, {"openWorldHint", false}};
 
         if (tool.kind == ToolKind::RunConsoleCommand)
@@ -1381,6 +1480,18 @@ Json toolList(bool controlAllowed)
             {
                 annotations["destructiveHint"] = true;
                 annotations["idempotentHint"] = false;
+            }
+        }
+
+        if (changesSaves)
+        {
+            description += controlAllowed ? " Control is ON in this game."
+                                          : " Control is OFF in this game: this tool is refused until the player "
+                                            "allows control.";
+
+            if (!readOnly)
+            {
+                annotations["destructiveHint"] = true;
             }
         }
 

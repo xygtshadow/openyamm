@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <cctype>
 #include <cstdlib>
 #include <set>
@@ -218,6 +219,108 @@ std::string statementString(std::string_view statement)
     return trimmedCopy(text);
 }
 
+// The monsters a scene file's text (<map>.scene.yml) starts a map with: the actors placed in it by monster id
+// (`actors:` entries, monster_info_id) with what they carry, the items lying in it, and its spawn points for monsters by index (`spawns:` entries of type_id 3).
+// Every such point makes one group of the size the map's encounter gives. Index 1 to 3: that encounter, each monster's
+// tier rolled by the encounter's difficulty; 4 to 12: all of one tier, encounter (index - 4) % 3 + 1, tier
+// (index - 4) / 3 (SpawnPreview.cpp, OutdoorWorldRuntime and IndoorWorldRuntime's spawn loops).
+struct SceneMonsters
+{
+    std::map<int, size_t> placed;
+    std::map<int, size_t> spawnPoints;
+    // What placed monsters carry: the monster's id and the item's (`carried_item_id`).
+    std::vector<std::pair<int, uint32_t>> carried;
+    // The items lying in the map by item id (`sprite_objects:` entries; raw_containing_item_hex starts with the
+    // item's id, little endian).
+    std::map<uint32_t, size_t> groundItems;
+};
+
+SceneMonsters sceneMonsters(const std::string &sceneText)
+{
+    constexpr int ActorSpawnTypeId = 3;
+    SceneMonsters result;
+    bool inSpawns = false;
+    int spawnTypeId = 0;
+    int actorMonsterId = 0;
+    size_t lineStart = 0;
+
+    while (lineStart < sceneText.size())
+    {
+        size_t lineEnd = sceneText.find('\n', lineStart);
+
+        if (lineEnd == std::string::npos)
+        {
+            lineEnd = sceneText.size();
+        }
+
+        const std::string rawLine = sceneText.substr(lineStart, lineEnd - lineStart);
+        lineStart = lineEnd + 1;
+
+        if (rawLine.empty())
+        {
+            continue;
+        }
+
+        if (rawLine.front() != ' ')
+        {
+            inSpawns = rawLine.starts_with("spawns:");
+            continue;
+        }
+
+        const std::string line = trimmedCopy(rawLine);
+
+        if (line.starts_with("monster_info_id:"))
+        {
+            actorMonsterId = std::atoi(line.c_str() + 16);
+
+            if (actorMonsterId > 0)
+            {
+                ++result.placed[actorMonsterId];
+            }
+        }
+        else if (line.starts_with("carried_item_id:"))
+        {
+            const int itemId = std::atoi(line.c_str() + 16);
+
+            if (itemId > 0 && actorMonsterId > 0)
+            {
+                result.carried.emplace_back(actorMonsterId, uint32_t(itemId));
+            }
+        }
+        else if (line.starts_with("raw_containing_item_hex:"))
+        {
+            const size_t open = line.find('"');
+
+            if (open != std::string::npos && line.size() >= open + 9)
+            {
+                // Four bytes, little endian: "E2060000" is item 0x06E2.
+                uint32_t itemId = 0;
+
+                for (size_t byte = 0; byte < 4; ++byte)
+                {
+                    itemId |= uint32_t(std::strtoul(line.substr(open + 1 + byte * 2, 2).c_str(), nullptr, 16))
+                        << (byte * 8);
+                }
+
+                if (itemId > 0 && itemId < 0x80000000u)
+                {
+                    ++result.groundItems[itemId];
+                }
+            }
+        }
+        else if (inSpawns && line.starts_with("type_id:"))
+        {
+            spawnTypeId = std::atoi(line.c_str() + 8);
+        }
+        else if (inSpawns && line.starts_with("index:") && spawnTypeId == ActorSpawnTypeId)
+        {
+            ++result.spawnPoints[std::atoi(line.c_str() + 6)];
+        }
+    }
+
+    return result;
+}
+
 // The chests of a scene file's text (<map>.scene.yml `chests:` entries with chest_index and raw_items_hex): what each
 // 36-byte item record places, by chest. A record starts with its item id, little endian: above zero a placed item,
 // below zero a random one of that treasure level (ChestRuntime buildMaterializedChestView).
@@ -353,6 +456,8 @@ struct ReferenceContext
     // The items placed in each map's chests, by map file (lower case) and chest: an item id, or minus the treasure
     // level of a random item.
     std::map<std::string, std::map<uint32_t, std::vector<int32_t>>> mapChests;
+    // The monsters each map starts with, by map file (lower case).
+    std::map<std::string, SceneMonsters> mapMonsters;
     // Where scripts hand an item out: "Goblinwatch: Chest" for a map's event, "Janice: Goblinwatch" for a topic.
     std::map<uint32_t, std::vector<std::string>> itemSources;
 };
@@ -1098,6 +1203,179 @@ Json mapsJson(const ReferenceContext &context)
             json["encounters"] = std::move(encounters);
         }
 
+        if (const auto found = context.mapMonsters.find(lowerCopy(map.fileName)); found != context.mapMonsters.end())
+        {
+            // What the map starts with: its placed monsters and what its spawn points make. Tier chances by an
+            // encounter's difficulty are IndoorWorldRuntime's IndoorEncounterDifficultyTierWeights.
+            constexpr std::array<std::array<int, 3>, 6> TierPercents = {{
+                {{100, 0, 0}}, {{90, 8, 2}}, {{70, 20, 10}}, {{50, 30, 20}}, {{30, 40, 30}}, {{10, 50, 40}},
+            }};
+            const MonsterTable &monsterTable = context.data.monsterTable();
+            const SceneMonsters &sceneMonsterCounts = found->second;
+            const std::array<const MapEncounterInfo *, 3> slots = {&map.encounter1, &map.encounter2, &map.encounter3};
+            Json start = Json::array();
+            int lowestLevel = std::numeric_limits<int>::max();
+            int highestLevel = 0;
+            size_t fewest = 0;
+            size_t most = 0;
+            int hostileExperienceLow = 0;
+
+            const auto noteLevel = [&lowestLevel, &highestLevel](int level)
+            {
+                lowestLevel = std::min(lowestLevel, level);
+                highestLevel = std::max(highestLevel, level);
+            };
+
+            for (const auto &[monsterId, count] : sceneMonsterCounts.placed)
+            {
+                const MonsterTable::MonsterStatsEntry *pStats = monsterTable.findStatsById(int16_t(monsterId));
+
+                if (pStats == nullptr)
+                {
+                    continue;
+                }
+
+                // Townsfolk are placed too: they say nothing of how hard a map is.
+                const bool peaceful = !monsterTable.isHostileToParty(int16_t(monsterId));
+                start.push_back({
+                    {"monster", pStats->name},
+                    {"level", pStats->level},
+                    {"hp", pStats->hitPoints},
+                    {"placed", count},
+                });
+
+                if (peaceful)
+                {
+                    start.back()["peaceful"] = true;
+                    continue;
+                }
+
+                noteLevel(pStats->level);
+                fewest += count;
+                most += count;
+                hostileExperienceLow += pStats->experience * int(count);
+            }
+
+            for (size_t slot = 0; slot < slots.size(); ++slot)
+            {
+                const MapEncounterInfo &encounter = *slots[slot];
+                const std::string base =
+                    encounter.pictureName.empty() ? encounter.monsterName : encounter.pictureName;
+                const auto pointsOf = [&sceneMonsterCounts](int index) -> size_t
+                {
+                    const auto points = sceneMonsterCounts.spawnPoints.find(index);
+                    return points == sceneMonsterCounts.spawnPoints.end() ? 0 : points->second;
+                };
+                const size_t groups = pointsOf(int(slot) + 1);
+                const std::array<size_t, 3> fixed = {
+                    pointsOf(4 + int(slot)), pointsOf(7 + int(slot)), pointsOf(10 + int(slot))};
+
+                if (base.empty() || base == "0" || groups + fixed[0] + fixed[1] + fixed[2] == 0)
+                {
+                    continue;
+                }
+
+                const std::array<int, 3> &percents = TierPercents[size_t(std::clamp(encounter.difficulty, 0, 5))];
+                const int groupLow = std::max(0, std::min(encounter.minCount, encounter.maxCount));
+                const int groupHigh = std::max(0, std::max(encounter.minCount, encounter.maxCount));
+                Json tiers = Json::array();
+
+                for (size_t tier = 0; tier < 3; ++tier)
+                {
+                    const MonsterTable::MonsterStatsEntry *pStats =
+                        monsterTable.findStatsByPictureName(base + " " + std::string(1, char('A' + tier)));
+
+                    if (pStats == nullptr || (fixed[tier] == 0 && (groups == 0 || percents[tier] == 0)))
+                    {
+                        continue;
+                    }
+
+                    Json tierJson = {{"monster", pStats->name}, {"level", pStats->level}, {"hp", pStats->hitPoints}};
+
+                    if (groups > 0 && percents[tier] > 0)
+                    {
+                        tierJson["percent_of_mixed_groups"] = percents[tier];
+                    }
+
+                    if (fixed[tier] > 0)
+                    {
+                        tierJson["groups_of_this_tier_only"] = fixed[tier];
+                    }
+
+                    noteLevel(pStats->level);
+                    tiers.push_back(std::move(tierJson));
+                }
+
+                const size_t allGroups = groups + fixed[0] + fixed[1] + fixed[2];
+                Json spawned = {
+                    {"encounter", base},
+                    {"tiers", std::move(tiers)},
+                    {"groups", allGroups},
+                    {"group_size", std::to_string(groupLow) + "-" + std::to_string(groupHigh)},
+                };
+
+                if (groups > 0)
+                {
+                    spawned["groups_of_mixed_tiers"] = groups;
+                }
+
+                fewest += allGroups * size_t(groupLow);
+                most += allGroups * size_t(groupHigh);
+                start.push_back(std::move(spawned));
+            }
+
+            if (!start.empty())
+            {
+                Json monstersAtStart = {{"list", std::move(start)}};
+
+                if (highestLevel > 0)
+                {
+                    monstersAtStart["hostile_levels"] =
+                        std::to_string(lowestLevel) + "-" + std::to_string(highestLevel);
+                    monstersAtStart["hostile_count"] = fewest == most
+                        ? std::to_string(most) : std::to_string(fewest) + "-" + std::to_string(most);
+                }
+
+                if (hostileExperienceLow > 0)
+                {
+                    monstersAtStart["placed_hostile_experience"] = hostileExperienceLow;
+                }
+
+                json["monsters_at_start"] = std::move(monstersAtStart);
+            }
+        }
+
+        if (const auto found = context.mapMonsters.find(lowerCopy(map.fileName)); found != context.mapMonsters.end())
+        {
+            Json carried = Json::array();
+
+            for (const auto &[monsterId, itemId] : found->second.carried)
+            {
+                const MonsterTable::MonsterStatsEntry *pStats =
+                    context.data.monsterTable().findStatsById(int16_t(monsterId));
+                carried.push_back((pStats != nullptr ? pStats->name : "monster " + std::to_string(monsterId)) + ": "
+                    + itemName(context.data.itemTable(), itemId));
+            }
+
+            if (!carried.empty())
+            {
+                json["carried_by_monsters"] = std::move(carried);
+            }
+
+            Json ground = Json::object();
+
+            for (const auto &[itemId, count] : found->second.groundItems)
+            {
+                const std::string name = itemName(context.data.itemTable(), itemId);
+                ground[name] = ground.value(name, size_t(0)) + count;
+            }
+
+            if (!ground.empty())
+            {
+                json["items_on_the_ground"] = std::move(ground);
+            }
+        }
+
         Json edges = Json::array();
         const std::array<std::pair<const char *, const std::optional<MapEdgeTransition> *>, 4> sides = {{
             {"north", &map.northTransition},
@@ -1427,6 +1705,177 @@ Json enchantmentsJson(const ReferenceContext &context)
         {
             json["value"] = (entry.priceModifier.multiplicative ? "x" : "+")
                 + std::to_string(entry.priceModifier.amount);
+        }
+
+        list.push_back(std::move(json));
+    }
+
+    return list;
+}
+
+// The rules of the game an adviser needs and no table of the other lookups holds: each stat and skill as the game
+// describes it, the classes' hit and spell points, and the engine's own numbers (stat bonuses, experience per level,
+// reputation, traps, which member's skill counts).
+Json mechanicsJson(const ReferenceContext &context, const GameSession &session)
+{
+    Json list = Json::array();
+    const CharacterInspectTable &inspect = context.data.characterInspectTable();
+    const auto text = [](const std::string &value)
+    {
+        return trimmedCopy(Engine::localizeKnown(value));
+    };
+
+    // Stat bonuses: GameMechanics::primaryStatBonus, one row per step of the table.
+    {
+        Json rows = Json::array();
+        int value = 0;
+
+        while (true)
+        {
+            const std::optional<int> next = GameMechanics::nextPrimaryStatBonusValue(value);
+            rows.push_back({
+                {"stat", next ? std::to_string(value) + "-" + std::to_string(*next - 1) : std::to_string(value) + "+"},
+                {"bonus", GameMechanics::primaryStatBonus(value)},
+            });
+
+            if (!next || *next <= value)
+            {
+                break;
+            }
+
+            value = *next;
+        }
+
+        list.push_back({
+            {"name", "Stat bonus table"},
+            {"kind", "rule"},
+            {"text", "The bonus a primary stat's value gives (Might to melee damage, Accuracy to hit, Speed to armour "
+                     "class and recovery, Endurance to hit points, Intellect or Personality to spell points, Luck to "
+                     "resisting). Raising a stat matters only when it reaches the next row."},
+            {"table", std::move(rows)},
+        });
+    }
+
+    // Experience: what each level needs in all, by the rules of the game being played.
+    {
+        const ExperienceRules &experience = session.partyState().has_value()
+            ? session.partyState()->rules().experience : standardExperienceRules();
+        Json rows = Json::array();
+
+        for (uint32_t level = 1; level <= 30; ++level)
+        {
+            rows.push_back({{"level", level + 1}, {"experience", experience.experienceForNextLevel(level)}});
+        }
+
+        list.push_back({
+            {"name", "Experience and levels"},
+            {"kind", "rule"},
+            {"text", "The experience a member needs in all before a training hall will train the level. A kill's "
+                     "experience is divided equally among the members able to receive it"
+                     + std::string(experience.learningGrantsExperience()
+                         ? "; Learning then adds its per cent to that member's share."
+                         : "; Learning adds nothing under these rules.")
+                     + " A level also needs the training hall's fee and its limit (get_shops, get_world_maps)."},
+            {"table", std::move(rows)},
+        });
+    }
+
+    list.push_back({
+        {"name", "Reputation"},
+        {"kind", "rule"},
+        {"text", "The party's reputation is a number; lower is better. -25 and below Saintly, -24 to -6 Friendly, -5 "
+                 "to 5 Neutral, 6 to 24 Unfriendly, 25 and above Notorious. At 25 the guards turn hostile. Hired "
+                 "followers add their share. get_overview gives the present word."},
+    });
+    list.push_back({
+        {"name", "Party-wide skills"},
+        {"kind", "rule"},
+        {"text", "Disarm Traps, Identify Item, Repair Item, Merchant, Identify Monster, Perception and Alchemy use "
+                 "the best value among the members able to act, whoever is selected: one member needs each. Disarm "
+                 "Traps value is skill plus item bonus, times 1 Normal, 2 Expert, 3 Master, 5 Grandmaster in the "
+                 "formula though a Grandmaster never fails."},
+    });
+    list.push_back({
+        {"name", "Chest traps"},
+        {"kind", "rule"},
+        {"text", "A trapped chest is disarmed, with no roll, when the party's best Disarm Traps value is at least "
+                 "twice the map's trap difficulty (get_world_maps trap_difficulty; get_map_loot traps for this map). "
+                 "Otherwise it goes off: 5 + Nd20 (N is the map's trap_damage) of fire, air, water or body to every "
+                 "member near the chest, less resistance; each member avoids it when a roll below the best "
+                 "Perception + 20 comes out above 20."},
+    });
+    list.push_back({
+        {"name", "Calendar"},
+        {"kind", "rule"},
+        {"text", "A week is 7 days, a month 28 days (4 weeks), a year 12 months (336 days). The game starts on 1 "
+                 "January 1168. Coaches and boats run on fixed weekdays (get_world_maps routes); shops restock on "
+                 "their own period (get_shops); a map respawns after its respawn_days (get_world_maps)."},
+    });
+    list.push_back({
+        {"name", "Monster spawns"},
+        {"kind", "rule"},
+        {"text", "A map's spawn point makes one group of the size its encounter gives. A mixed group rolls each "
+                 "monster's tier by the encounter's difficulty: difficulty 1 gives 90% of the weakest tier, 8% the "
+                 "middle, 2% the strongest; 2: 70/20/10; 3: 50/30/20; 4: 30/40/30; 5: 10/50/40. "
+                 "get_world_maps monsters_at_start counts them per map."},
+    });
+
+    for (const auto &[key, stat] : inspect.stats())
+    {
+        if (!stat.name.empty() && !stat.description.empty())
+        {
+            list.push_back({{"name", text(stat.name)}, {"kind", "stat"}, {"text", text(stat.description)}});
+        }
+    }
+
+    for (const auto &[key, skill] : inspect.skills())
+    {
+        if (skill.name.empty())
+        {
+            continue;
+        }
+
+        Json json = {{"name", text(skill.name)}, {"kind", "skill"}, {"text", text(skill.description)}};
+        const std::array<std::pair<const char *, const std::string *>, 4> ranks = {{
+            {"normal", &skill.normalDescription},
+            {"expert", &skill.expertDescription},
+            {"master", &skill.masterDescription},
+            {"grandmaster", &skill.grandmasterDescription},
+        }};
+
+        for (const auto &[rank, pText] : ranks)
+        {
+            if (!trimmedCopy(*pText).empty())
+            {
+                json[rank] = text(*pText);
+            }
+        }
+
+        list.push_back(std::move(json));
+    }
+
+    for (const auto &[key, entry] : context.data.classMultiplierTable().entries())
+    {
+        Json json = {
+            {"name", entry.displayName.empty() ? entry.className : text(entry.displayName)},
+            {"kind", "class"},
+            {"base_hp", entry.baseHealth},
+            {"hp_per_level", entry.healthPerLevel},
+            {"promotion_step", entry.promotionStep},
+        };
+
+        if (entry.manaMode != ClassManaMode::None)
+        {
+            json["base_sp"] = entry.baseMana;
+            json["sp_per_level"] = entry.manaPerLevel;
+            json["sp_stat"] = entry.manaMode == ClassManaMode::Intellect ? "Intellect"
+                : entry.manaMode == ClassManaMode::Personality ? "Personality"
+                : entry.manaMode == ClassManaMode::Mixed ? "Intellect and Personality" : "level only";
+        }
+
+        if (const ClassInspectEntry *pClass = inspect.getClass(entry.className))
+        {
+            json["text"] = text(pClass->description);
         }
 
         list.push_back(std::move(json));
@@ -1919,6 +2368,7 @@ nlohmann::json buildMcpReference(
             if (const std::optional<std::string> scene = readMapScript(map.fileName, true))
             {
                 context.mapChests[lowerCopy(map.fileName)] = sceneChestItems(*scene);
+                context.mapMonsters[lowerCopy(map.fileName)] = sceneMonsters(*scene);
             }
         }
     }
@@ -1974,6 +2424,31 @@ nlohmann::json buildMcpReference(
         }
     }
 
+    for (const MapStatsEntry &map : context.data.mapEntries())
+    {
+        const auto found = context.mapMonsters.find(lowerCopy(map.fileName));
+
+        if (found == context.mapMonsters.end())
+        {
+            continue;
+        }
+
+        const std::string mapName = trimmedCopy(Engine::localize(map.name));
+
+        for (const auto &[monsterId, itemId] : found->second.carried)
+        {
+            const MonsterTable::MonsterStatsEntry *pStats =
+                context.data.monsterTable().findStatsById(int16_t(monsterId));
+            addItemSource(itemId, mapName + ": carried by "
+                + (pStats != nullptr ? pStats->name : "monster " + std::to_string(monsterId)));
+        }
+
+        for (const auto &[itemId, count] : found->second.groundItems)
+        {
+            addItemSource(itemId, mapName + ": on the ground");
+        }
+    }
+
     for (const auto &[eventId, facts] : context.events)
     {
         const auto owners = context.npcsByEvent.find(eventId);
@@ -2003,6 +2478,7 @@ nlohmann::json buildMcpReference(
         {"enchantments", enchantmentsJson(context)},
         {"hirelings", hirelingsJson(context)},
         {"spell_texts", spellTextsJson(context)},
+        {"mechanics", mechanicsJson(context, session)},
         {"map_scripts", mapScriptsJson(context)},
     };
 }

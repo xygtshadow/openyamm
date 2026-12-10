@@ -164,6 +164,22 @@ Json sheetValueJson(const CharacterSheetValue &value)
     return std::to_string(value.actual) + " (base " + std::to_string(value.base) + ")";
 }
 
+// A member's level: the trained one, with the boosted one in front when a potion, spell or item changes it. Not the
+// character sheet's "actual" level, which without a boost is the level the experience would train to
+// (can_train_to_level says that).
+Json memberLevelJson(const Character &member)
+{
+    const int64_t bonus = int64_t(member.levelModifier) + int64_t(member.equippedLevelBonus);
+
+    if (bonus == 0)
+    {
+        return member.level;
+    }
+
+    return std::to_string(std::max<int64_t>(1, int64_t(member.level) + bonus)) + " (base "
+        + std::to_string(member.level) + ")";
+}
+
 Json minutesLeftJson(float remainingSeconds)
 {
     if (std::isinf(remainingSeconds))
@@ -516,7 +532,7 @@ Json memberLineJson(const Party &party, const Character &member, size_t memberIn
         {"position", memberIndex + 1},
         {"name", member.name},
         {"class", party.rules().classes.displayName(party, member)},
-        {"level", sheet.level.actual},
+        {"level", memberLevelJson(member)},
         {"hp", std::to_string(sheet.health.current) + "/" + std::to_string(sheet.health.maximum)},
         {"sp", std::to_string(sheet.spellPoints.current) + "/" + std::to_string(sheet.spellPoints.maximum)},
     };
@@ -720,7 +736,7 @@ Json memberSheetJson(const GameSession &session, const Party &party, const Chara
         json["race"] = *raceName;
     }
 
-    json["level"] = sheetValueJson(sheet.level);
+    json["level"] = memberLevelJson(member);
     json["experience"] = member.experience;
     json["next_level_at"] = experience.experienceForNextLevel(member.level);
 
@@ -2419,8 +2435,17 @@ Json mapMonstersJson(const GameSession &session, const IGameplayWorldRuntime &wo
         int highestHp = 0;
     };
 
+    struct Hostile
+    {
+        double x = 0.0;
+        double y = 0.0;
+        int16_t monsterId = 0;
+        int camp = -1;
+    };
+
     const MonsterTable &monsters = session.data().monsterTable();
     std::map<int16_t, Group> groups;
+    std::vector<Hostile> hostiles;
 
     for (size_t actorIndex = 0; actorIndex < worldRuntime.mapActorCount(); ++actorIndex)
     {
@@ -2429,6 +2454,11 @@ Json mapMonstersJson(const GameSession &session, const IGameplayWorldRuntime &wo
         if (!worldRuntime.actorRuntimeState(actorIndex, actor) || actor.isDead || actor.currentHp <= 0)
         {
             continue;
+        }
+
+        if (actor.hostileToParty)
+        {
+            hostiles.push_back({actor.preciseX, actor.preciseY, actor.monsterId});
         }
 
         Group &group = groups[actor.monsterId];
@@ -2489,7 +2519,111 @@ Json mapMonstersJson(const GameSession &session, const IGameplayWorldRuntime &wo
         list.push_back(std::move(json));
     }
 
-    return list;
+    // Camps: the hostile monsters that stand together (each within CampLinkDistance of another of the camp), so a
+    // sweep of the map can be planned camp by camp.
+    constexpr double CampLinkDistance = 2048.0;
+    int campCount = 0;
+
+    for (size_t first = 0; first < hostiles.size(); ++first)
+    {
+        if (hostiles[first].camp >= 0)
+        {
+            continue;
+        }
+
+        std::vector<size_t> open = {first};
+        hostiles[first].camp = campCount;
+
+        while (!open.empty())
+        {
+            const size_t current = open.back();
+            open.pop_back();
+
+            for (size_t other = 0; other < hostiles.size(); ++other)
+            {
+                if (hostiles[other].camp < 0
+                    && std::hypot(hostiles[other].x - hostiles[current].x, hostiles[other].y - hostiles[current].y)
+                        <= CampLinkDistance)
+                {
+                    hostiles[other].camp = campCount;
+                    open.push_back(other);
+                }
+            }
+        }
+
+        ++campCount;
+    }
+
+    struct Camp
+    {
+        double x = 0.0;
+        double y = 0.0;
+        double nearest = std::numeric_limits<double>::max();
+        size_t count = 0;
+        int experience = 0;
+        int highestLevel = 0;
+        std::map<std::string, size_t> kinds;
+    };
+
+    std::vector<Camp> camps(size_t(campCount), Camp{});
+    int hostileExperience = 0;
+
+    for (const Hostile &hostile : hostiles)
+    {
+        Camp &camp = camps[size_t(hostile.camp)];
+        const MonsterTable::MonsterStatsEntry *pStats = monsters.findStatsById(hostile.monsterId);
+        camp.x += hostile.x;
+        camp.y += hostile.y;
+        ++camp.count;
+        camp.nearest = std::min(camp.nearest, std::hypot(hostile.x - double(worldRuntime.partyX()),
+            hostile.y - double(worldRuntime.partyY())));
+
+        if (pStats != nullptr)
+        {
+            camp.experience += pStats->experience;
+            camp.highestLevel = std::max(camp.highestLevel, pStats->level);
+            hostileExperience += pStats->experience;
+            ++camp.kinds[pStats->name];
+        }
+    }
+
+    std::stable_sort(camps.begin(), camps.end(), [](const Camp &left, const Camp &right)
+    {
+        return left.nearest < right.nearest;
+    });
+    Json campList = Json::array();
+
+    for (const Camp &camp : camps)
+    {
+        Json campJson = {
+            {"count", camp.count},
+            {"monsters", camp.kinds},
+            {"highest_level", camp.highestLevel},
+            {"experience", camp.experience},
+            {"nearest_dist", std::lround(camp.nearest)},
+        };
+        addBearing(campJson, worldRuntime, camp.x / double(camp.count), camp.y / double(camp.count));
+        campList.push_back(std::move(campJson));
+    }
+
+    Json json = {
+        {"kinds", std::move(list)},
+        {"hostile_camps", std::move(campList)},
+        {"hostile_alive", hostiles.size()},
+        // Party::grantSharedExperience: a kill's experience is divided among the members who can receive it.
+        {"hostile_experience", hostileExperience},
+        {"experience_is", "per kill, divided equally among the members able to receive it (Learning adds to a share)"},
+    };
+
+    if (const MapStatsEntry *pEntry = currentMapEntry(session))
+    {
+        if (pEntry->respawnIntervalDays > 0)
+        {
+            json["map_respawns_after_days"] = pEntry->respawnIntervalDays;
+        }
+    }
+
+    return json;
 }
 
 Json lootItemJson(const Party &party, const GameplayChestItemState &item)
@@ -2516,17 +2650,43 @@ Json mapLootJson(
     Json json = Json::object();
     const MapStatsEntry *pEntry = currentMapEntry(session);
 
-    if (pEntry != nullptr && pEntry->disarmDifficulty > 0)
+    if (pEntry != nullptr)
     {
-        // ChestRuntime partyDisarmsChestTrap: the best Disarm Traps value against twice the map's difficulty.
+        // ChestRuntime: a trap is disarmed, with no roll, when the best Disarm Traps value is at least twice the
+        // map's difficulty; one that goes off does 5 + Nd20 of fire, air, water or body to every member near it, and
+        // each member avoids it when a roll below the best Perception + 20 comes out above 20.
         const int needed = pEntry->disarmDifficulty * 2;
         const int best = party.bestPartyWideUtilitySkillValue("DisarmTraps");
-        json["traps"] = {
+        const int perception = party.bestPartyWideUtilitySkillValue("Perception");
+        const int dice = std::max(0, pEntry->trapDamageD20DiceCount);
+        Json traps = {
+            {"difficulty", pEntry->disarmDifficulty},
             {"disarm_value_needed", needed},
             {"party_best_disarm_value", best},
             {"party_disarms_them", best >= needed},
-            {"damage", std::to_string(pEntry->trapDamageD20DiceCount) + "d20"},
         };
+
+        if (const Character *pDisarmer = party.bestPartyWideUtilitySkillMember("DisarmTraps"))
+        {
+            traps["best_disarmer"] = pDisarmer->name;
+        }
+
+        if (best >= needed)
+        {
+            traps["note"] = needed == 0 ? "This map's traps have no difficulty: every trapped chest opens safely."
+                                        : "Disarming is certain, not rolled: every trapped chest opens safely.";
+        }
+        else
+        {
+            traps["damage"] = "5 + " + std::to_string(dice) + "d20";
+            traps["damage_range"] = std::to_string(5 + dice) + "-" + std::to_string(5 + dice * 20);
+            traps["damage_type"] = "fire, air, water or body, one picked per chest; resistance reduces it";
+            traps["hits"] = "every member who can be hurt, when the party stands by the chest";
+            traps["each_member_avoids_percent"] = std::max(0, perception - 1) * 100 / (perception + 20);
+            traps["disarm_value"] = "skill plus item bonus, times 1 Normal, 2 Expert, 3 Master; Grandmaster never fails";
+        }
+
+        json["traps"] = std::move(traps);
     }
 
     // Where each chest is: the faces and objects whose event opens it.

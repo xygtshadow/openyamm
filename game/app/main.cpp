@@ -64,6 +64,8 @@ void printUsage(std::ostream &stream, const char *pProgram)
            << "  --world <world-id>               Start world (mm6, mm7, mm8, ...)\n"
            << "  --map <map-file>                 Start on this map\n"
            << "  --ruleset <id>[:<option>...]     Ruleset of a new game, such as maw:hell:horizontal\n"
+           << "  --load <save>                    Load this save at the start: a name of the saves folder (save1)\n"
+           << "                                   or a path to an .oysav file\n"
            << "  --asset-root <directory>         Content root\n"
            << "  --extra-mount <directory>        Development: read this folder's engine/ and worlds/<id>/ map files\n"
            << "                                   in front of a development content root (repeatable)\n"
@@ -211,6 +213,19 @@ bool parseCommonArguments(
             }
 
             config.startupRuleset = argv[argumentIndex + 1];
+            ++argumentIndex;
+            continue;
+        }
+
+        if (argument == "--load")
+        {
+            if (!config.startupSaveName.empty() || argumentIndex + 1 >= argc)
+            {
+                std::cerr << "Usage: --load <save name or .oysav file>\n";
+                return false;
+            }
+
+            config.startupSaveName = argv[argumentIndex + 1];
             ++argumentIndex;
             continue;
         }

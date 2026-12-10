@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 using namespace OpenYAMM::Game;
 
@@ -197,12 +198,13 @@ TEST_CASE("Mcp tools/list names every tool with a schema and truthful annotation
     McpGameHandlers handlers = freshStateHandlers();
     const Json response = respond(request(3, "tools/list"), handlers);
     const Json &tools = response["result"]["tools"];
-    CHECK(tools.size() == 24);
+    CHECK(tools.size() == 28);
 
     for (const char *pName : {"get_overview", "get_party", "get_inventory", "get_quests", "get_notes", "get_map",
              "get_shops", "get_spells", "find_trainers", "take_screenshot", "list_console_commands", "run_console_command",
              "get_map_monsters", "get_map_loot", "get_map_events", "lookup_monster", "lookup_item", "find_npc",
-             "lookup_quest", "get_world_maps", "search_map_scripts", "lookup_potion", "lookup_enchantment", "lookup_hireling"})
+             "lookup_quest", "get_world_maps", "search_map_scripts", "lookup_potion", "lookup_enchantment", "lookup_hireling",
+             "lookup_mechanics", "list_saves", "save_game", "load_game"})
     {
         const Json *pTool = findTool(tools, pName);
         REQUIRE_MESSAGE(pTool != nullptr, pName);
@@ -404,6 +406,31 @@ TEST_CASE("Mcp a state the game did not make for the call carries an accurate no
 
     const std::string fresh = resultText(respond(toolCall(3, "get_overview"), freshStateHandlers()));
     CHECK(fresh.rfind("Note:", 0) == std::string::npos);
+}
+
+TEST_CASE("Mcp save tools run the save commands and refuse a name that would not be one word")
+{
+    McpGameHandlers handlers;
+    std::vector<std::string> lines;
+    handlers.runConsoleCommand = [&lines](const std::string &line)
+    {
+        lines.push_back(line);
+        return McpCommandResult{McpCommandStatus::Done, "ok " + line, {}};
+    };
+
+    CHECK(resultText(respond(toolCall(1, "list_saves"), handlers)) == "ok saves");
+    CHECK(resultText(respond(toolCall(2, "save_game", {{"name", "before-forge_2"}}), handlers))
+        == "ok savegame before-forge_2");
+    CHECK(resultText(respond(toolCall(3, "load_game", {{"name", "save1"}}), handlers)) == "ok loadgame save1");
+    CHECK(lines.size() == 3);
+
+    for (const char *pName : {"", "a b", "save1; gold add 100", "..", "saves/x"})
+    {
+        const Json refused = respond(toolCall(4, "load_game", {{"name", pName}}), handlers);
+        CHECK_MESSAGE(refused["result"]["isError"] == true, pName);
+    }
+
+    CHECK(lines.size() == 3);
 }
 
 TEST_CASE("Mcp run_console_command passes the line and reports refusals with how to allow control")

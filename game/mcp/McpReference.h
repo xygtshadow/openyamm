@@ -78,6 +78,7 @@ nlohmann::json mcpMonsterJson(
 //   enchantments  the standard and special item enchantments
 //   hirelings     the professions followers have, with their weekly cost and what they do
 //   spell_texts   each spell's description and what each mastery adds
+//   mechanics     the rules: stat bonuses, experience per level, reputation, traps, each stat, skill and class
 //   map_scripts   every scripted thing of every map of the world being played: what it says and its script
 //
 // Main thread. pMap is the loaded map's assets: its global event script is what the quest and topic facts come from.

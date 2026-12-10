@@ -23,7 +23,11 @@ Or for one run, without touching `settings.ini`, set environment variables:
 ```sh
 OPENYAMM_MCP_PORT=39393 ./build/game/openyamm --world mm6     # turns the server on, on that port
 OPENYAMM_MCP_CONTROL=1 OPENYAMM_MCP_PORT=39393 ./build/game/openyamm   # and allows control (1/true/yes/on)
+OPENYAMM_MCP_PORT=39393 ./build/game/openyamm --load save1    # starts in saves/save1.oysav, without control
 ```
+
+`--load <save>` takes a name of the saves folder or a path to an `.oysav` file and loads it as soon as the main menu
+has drawn; it is not written to `settings.ini`.
 
 In a checkout the repo root's `settings.ini` is tracked by git, so the environment variables keep your tree clean.
 `OPENYAMM_MCP_PORT` outside 1024-65535 falls back to 39393. The game prints
@@ -57,26 +61,33 @@ Most answers are compact JSON with empty and default fields left out; arguments 
 | `get_shops` | `house` (part of a name or type) | The map's houses that sell or teach, with this party's prices: skills taught and their price, training by member (level reached, gold) and the hall's level limit, a tavern's room and food, whether a guild is members only and who sells the membership, and every shop's stock and guild's spellbooks: as seen, or (`stock_not_seen_yet`) rolled ahead as the shop will have them when next entered. |
 | `get_spells` | `school`, `spell` (parts of names) | Each magic school's spells: the mastery needed, the spell point cost, who knows it; with `spell` also its description, what each mastery adds, damage and recovery. |
 | `find_trainers` | `skill` (required), `mastery`, `all_continents`, `include_unfound` | Shops that sell the skill and the Expert/Master/Grandmaster trainers with map, price, nearness and the skill level needed, plus how far each member is. Trainers you have not met stay hidden, as in the journal, unless `include_unfound`. |
-| `get_map_monsters` | none | What is alive on the map by kind, nearest first: how many, how many hostile, where the nearest is, and the kind's numbers (level, hp, ac, attacks, spells, what its blows inflict, resistances, loot). |
-| `get_map_loot` | none | Every chest of the map with where it is, whether it is trapped or opened, and what it holds or will hold (random items rolled as the game will roll them), the items on the ground, and the map's traps against the party's Disarm Traps. |
+| `get_map_monsters` | none | What is alive on the map. `kinds`: by kind, nearest first: how many, how many hostile, where the nearest is, and the kind's numbers (level, hp, ac, attacks, spells, what its blows inflict, resistances, loot). `hostile_camps`: the hostile monsters that stand together, nearest first: where, what is in each, its highest level and its experience. Also the experience of everything hostile and the map's respawn days. |
+| `get_map_loot` | none | Every chest of the map with where it is, whether it is trapped or opened, and what it holds or will hold (random items rolled as the game will roll them), the items on the ground, and `traps`: whether the party's best Disarm Traps opens the map's trapped chests safely (certain, not rolled) and, if not, a trap's damage, kind and each member's chance to avoid it. |
 | `get_map_events` | `text` | The map's scripted things besides house doors (levers, wells, fountains, teleporters, traps, chests) with where each is, what it says and its script as written. |
 | `lookup_monster` | `name`, `text`, `all_worlds`, `limit` | Monsters of the game's tables with their numbers and the outdoor maps they roam. |
 | `lookup_item` | same | Items: kind, skill, dice or armour, value, rarity, description, and where one is found (`found`: the chest it is placed in, the script or person that hands it out). |
 | `find_npc` | same | People: where they are, and per topic what it says, the quest it starts or ends, what it asks for, takes and gives, and its script. |
 | `lookup_quest` | same | Journal quests: who gives each and every way it ends, with who, what they ask for and what they pay. |
-| `get_world_maps` | same | Without arguments an atlas (name, file, edges); with `name` or `text` full entries: treasure level, traps, respawn, encounters, where doors lead, the items placed in its chests, houses with people, skills, hours and coach or boat routes. |
+| `get_world_maps` | same | Without arguments an atlas (name, file, edges); with `name` or `text` full entries: treasure level, traps, respawn, encounters, `monsters_at_start` (the monsters placed in the map and what its spawn points make: tiers with level and hp, groups and their size, the range of hostile levels and count), where doors lead, the items placed in its chests, what its placed monsters carry (`carried_by_monsters`), the items lying in it (`items_on_the_ground`), houses with people, skills, hours and coach or boat routes. |
 | `search_map_scripts` | same (`name` is the map) | The scripted things of every map of the world being played, with their scripts. |
 | `lookup_potion` | same | What mixes into each potion and what it does. |
 | `lookup_enchantment` | same | Standard and special item enchantments. |
 | `lookup_hireling` | same | Hireling professions: what each does and costs. |
+| `lookup_mechanics` | same | The rules: the stat bonus table, experience per level, reputation, chest traps, which member's skill counts, spawn tiers, the calendar; every skill with what each rank adds; every stat; every class with hit and spell points per level. Without arguments, the names. |
 | `take_screenshot` | `max_size` (256-3840, default 1280), `png` | The screen as a JPEG (PNG on request). |
 | `list_console_commands` | none | The debug console's commands and which only read. |
 | `run_console_command` | `command` | One debug console line, as if typed; its output. |
+| `list_saves` | none | The saves folder, newest first (the `saves` console command). |
+| `save_game` | `name` | Writes `saves/<name>.oysav` (`savegame`). Needs control. |
+| `load_game` | `name` | Loads that save, from the main menu too (`loadgame`). Needs control. |
 
 Typical sizes (text of the answer) on a level-50 five-member MAW party: overview 0.8 KB, one member's sheet 3 KB (all
 five 15 KB), inventory 16 KB (one member 1.3 KB), quests 0.4 KB, map 0.5-6 KB, `find_trainers` about 1 KB, a
 1280x720 JPEG screenshot 70-175 KB. `get_shops` is about 4 KB for a town with one shop's stock seen, and
 `get_spells` 7 KB for every school (0.7 KB for one).
+
+`get_overview` and `get_party` give a member's trained level; the character sheet's green level, the one the
+experience would train to, is `can_train_to_level`.
 
 The lookup tools (`lookup_*`, `find_npc`, `get_world_maps`, `search_map_scripts`) read the game's own tables and
 event scripts, never the party, so they tell everything: they are spoilers by design. `name` matches the entry's
@@ -95,7 +106,8 @@ assisted. Co-op's console rules apply as they do to the console.
 Saving and loading need control but leave no mark, as they do nothing the game's menus do not: `savegame <name>`
 writes `saves/<name>.oysav`, `loadgame <name>` loads it (from the main menu too, where the state tools still answer
 that no game is loaded), and `saves`, which only reads, lists the folder newest first with each save's name, map,
-game day and time, and when it was written.
+game day and time, and when it was written. `list_saves`, `save_game` and `load_game` are the same three commands
+as tools; a save's name there is letters, digits, `_`, `-` and `.`.
 
 ## Limits and gotchas
 

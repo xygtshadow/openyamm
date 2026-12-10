@@ -557,6 +557,7 @@ private:
     bool m_commonGameDataLoadFailed = false;
     bool m_deferredCommonGameDataLoadPending = false;
     uint32_t m_mainMenuRenderedFrameCount = 0;
+    bool m_startupSaveLoadTried = false;
     uint8_t m_deferredMainMenuChildWarmupStage = 0;
     std::unique_ptr<LoadingOverlayScreen> m_pLoadingOverlayScreen;
     // Monsters' own sounds (MonsterModifierSet::sounds): the loops while they move and the one-shot when they notice the

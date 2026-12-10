@@ -26,6 +26,9 @@ struct ApplicationConfig
     // The ruleset of a game started directly, without the New Game screen ("--ruleset maw:hell:horizontal"; see
     // game/content/RulesetOptions.h). Empty plays the Standard rules.
     std::string startupRuleset;
+    // --load: the save to load as soon as the main menu shows: a name of the saves folder ("save1") or a path to an
+    // .oysav file. Never written to settings.ini.
+    std::string startupSaveName;
     std::optional<size_t> loadUniqueActorIndex;
     AssetScaleTier assetScaleTier;
     AssetScaleProfile assetScaleProfile;
