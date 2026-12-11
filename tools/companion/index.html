@@ -402,6 +402,11 @@ function equipAdvice() {
     return advice;
 }
 
+// Gold the board has set aside for costs that are coming (its `reserve` list): not to be spent on anything else.
+function reservedGold() {
+    return (board.reserve || []).reduce((sum, one) => sum + (Number(one.gold) || 0), 0);
+}
+
 // The hire panel's wishes that someone on this map can fill and nobody following already does: for each, the nearest
 // such person and whether the party can pay. Missing professions come back apart. The map marks the same people.
 function hireWishes(panel) {
@@ -419,7 +424,7 @@ function hireWishes(panel) {
         const nearest = offers.filter(o => o.profession === wish.profession).sort((a, b) =>
             Math.hypot(a.x - overview.position.x, a.y - overview.position.y) - Math.hypot(b.x - overview.position.x, b.y - overview.position.y))[0];
         if (!nearest) { missing.push(wish.profession); continue; }
-        found.push({ ...nearest, why: wish.why, can: gold - (panel.keep_gold || 0) >= nearest.fee });
+        found.push({ ...nearest, why: wish.why, can: gold - (panel.keep_gold ?? reservedGold()) >= nearest.fee });
     }
     return { have, found, missing, slots: panel.slots ?? 4 };
 }
@@ -515,6 +520,23 @@ const panels = {
     },
 
     // When and where to rest, worked out from the party and the map as they are.
+    budget(panel) {
+        const overview = data("get_overview");
+        if (!overview) { return '<div class="empty">…</div>'; }
+        const gold = overview.gold ?? 0, reserve = board.reserve || [];
+        // Reserved costs are covered in the order listed; what is left over after all of them is free to spend.
+        let left = gold;
+        const rows = reserve.map(one => {
+            const cost = Number(one.gold) || 0, covered = left >= cost;
+            const short = covered ? "" : ` <span style="color:var(--amber)">(${show(cost - Math.max(0, left))} short)</span>`;
+            left -= cost;
+            return `<tr><td>${covered ? "✓" : "…"}</td><td>${rich(one.what || "").replace(/^<p>|<\/p>$/g, "")}${short}</td><td class="num">${show(cost)}</td></tr>`;
+        });
+        const free = gold - reservedGold();
+        return `<p>Gold <b>${show(gold)}</b>, set aside <b>${show(reservedGold())}</b>, free to spend <b style="color:${free > 0 ? "var(--green)" : "var(--amber)"}">${show(Math.max(0, free))}</b></p>
+            ${rows.length ? `<table>${rows.join("")}</table>` : ""}${panel.text ? rich(panel.text) : ""}`;
+    },
+
     rest(panel) {
         const overview = data("get_overview"), actors = (data("get_map_actors") || {}).actors;
         if (!overview) { return '<div class="empty">…</div>'; }
