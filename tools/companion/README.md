@@ -48,7 +48,7 @@ Paths: `a.b`, `list[0]`, `list[key=value]` (first match), `list[*key=value]` and
 `<`, `>=`, `<=`.
 
 `done_when` is one of: `{"chest_opened": 4}` or a list of chests, `{"quest_taken": "text"}`, `{"quest_done": "text"}`
-(the quest is no longer in the journal), `{"has_item": "name"}`, `{"on_map": "name"}`, `{"level_at_least": 4}` (every
+(the quest is no longer in the journal), `{"has_item": "name"}`, `{"sold": "name"}` (nobody carries or wears it any more), `{"on_map": "name"}`, `{"level_at_least": 4}` (every
 member), `{"gold_at_least": 2000}`, `{"cleared": {"x": 0, "y": 0, "radius": 2500}}` (no hostile monster there),
 `{"tool": ..., "path": ..., "is" | "not" | "gte" | "lte": value}`, or `{"all": [...]}` / `{"any": [...]}`. Add
 `"map": "name"` to a condition that only means something on one map.

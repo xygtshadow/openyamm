@@ -288,6 +288,9 @@ function conditionMet(condition) {
     if (!condition) { return false; }
     if (Array.isArray(condition.all)) { return condition.all.every(conditionMet); }
     if (Array.isArray(condition.any)) { return condition.any.some(conditionMet); }
+    // "sold": the item is gone from every pack and slot. Only once the inventory has been read, so a step is not
+    // ticked while the page is still loading.
+    if (condition.sold !== undefined) { return !!data("get_inventory") && !conditionMet({ has_item: condition.sold }); }
     const overview = data("get_overview") || {};
     if (condition.map && !(String(pick(overview, "map.name")).toLowerCase().includes(condition.map.toLowerCase())
         || String(pick(overview, "map.file")).toLowerCase() === condition.map.toLowerCase())) { return false; }
