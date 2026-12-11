@@ -402,6 +402,28 @@ function equipAdvice() {
     return advice;
 }
 
+// The hire panel's wishes that someone on this map can fill and nobody following already does: for each, the nearest
+// such person and whether the party can pay. Missing professions come back apart. The map marks the same people.
+function hireWishes(panel) {
+    const overview = data("get_overview"), actors = (data("get_map_actors") || {}).actors, map = data("get_map");
+    if (!overview || !actors) { return null; }
+    const have = (overview.followers || []).map(f => f.profession), gold = overview.gold ?? 0;
+    const offers = [];
+    for (const actor of actors) { if (actor.hire_fee && actor.profession) { offers.push({ name: actor.person, profession: actor.profession, fee: actor.hire_fee, x: actor.x, y: actor.y }); } }
+    for (const house of (map || {}).houses || []) {
+        for (const person of house.people || []) { if (person.hire_fee) { offers.push({ name: person.name, profession: person.profession, fee: person.hire_fee, x: house.x, y: house.y, fixed: true }); } }
+    }
+    const found = [], missing = [];
+    for (const wish of panel.want || []) {
+        if (have.includes(wish.profession)) { continue; }
+        const nearest = offers.filter(o => o.profession === wish.profession).sort((a, b) =>
+            Math.hypot(a.x - overview.position.x, a.y - overview.position.y) - Math.hypot(b.x - overview.position.x, b.y - overview.position.y))[0];
+        if (!nearest) { missing.push(wish.profession); continue; }
+        found.push({ ...nearest, why: wish.why, can: gold - (panel.keep_gold || 0) >= nearest.fee });
+    }
+    return { have, found, missing, slots: panel.slots ?? 4 };
+}
+
 const panels = {
     status(panel) {
         const o = data("get_overview");
@@ -541,24 +563,11 @@ const panels = {
 
     // Who to hire: the board's wanted professions, in order, against who is on this map and what the party can pay.
     hire(panel) {
-        const overview = data("get_overview"), actors = (data("get_map_actors") || {}).actors, map = data("get_map");
-        if (!overview || !actors) { return '<div class="empty">…</div>'; }
-        const have = (overview.followers || []).map(f => f.profession), slots = panel.slots ?? 4, gold = overview.gold ?? 0;
-        const offers = [];
-        for (const actor of actors) { if (actor.hire_fee && actor.profession) { offers.push({ name: actor.person, profession: actor.profession, fee: actor.hire_fee, x: actor.x, y: actor.y }); } }
-        for (const house of (map || {}).houses || []) {
-            for (const person of house.people || []) { if (person.hire_fee) { offers.push({ name: person.name, profession: person.profession, fee: person.hire_fee, x: house.x, y: house.y, fixed: true }); } }
-        }
-        const lines = [], missing = [];
-        for (const wish of panel.want || []) {
-            if (have.includes(wish.profession)) { continue; }
-            const found = offers.filter(o => o.profession === wish.profession).sort((a, b) =>
-                Math.hypot(a.x - overview.position.x, a.y - overview.position.y) - Math.hypot(b.x - overview.position.x, b.y - overview.position.y))[0];
-            if (!found) { missing.push(wish.profession); continue; }
-            const can = gold - (panel.keep_gold || 0) >= found.fee;
-            lines.push(`<li class="${can ? "can" : "cannot"}"><b>${can ? "Hire now" : "When you have " + found.fee}</b>: ${esc(found.name)} the ${esc(found.profession)}, ${found.fee} gold and ${found.fee / 100}% of loot
-                <span class="way" style="color:var(--blue)">${esc(where(found.x, found.y))}</span>${found.fixed ? " (lives there)" : ""}${wish.why ? `<br><span class="why">${esc(wish.why)}</span>` : ""}</li>`);
-        }
+        const wishes = hireWishes(panel);
+        if (!wishes) { return '<div class="empty">…</div>'; }
+        const { have, found, missing, slots } = wishes;
+        const lines = found.map(one => `<li class="${one.can ? "can" : "cannot"}"><b>${one.can ? "Hire now" : "When you have " + one.fee}</b>: ${esc(one.name)} the ${esc(one.profession)}, ${one.fee} gold and ${one.fee / 100}% of loot
+                <span class="way" style="color:var(--blue)">${esc(where(one.x, one.y))}</span>${one.fixed ? " (lives there)" : ""}${one.why ? `<br><span class="why">${esc(one.why)}</span>` : ""}</li>`);
         const full = have.length >= slots;
         return `<p>Followers: <b>${have.length}/${slots}</b>${have.length ? " (" + esc(have.join(", ")) + ")" : ""}${full ? ' <span style="color:var(--amber)">Full: dismiss one first.</span>' : ""}</p>
             ${lines.length ? `<ul>${lines.slice(0, panel.limit || 4).join("")}</ul>` : '<p class="why">None of the ones you want are on this map.</p>'}
@@ -595,7 +604,7 @@ const panels = {
 
 // ---------- the map
 
-const LAYER_DEFAULT = ["camps", "monsters", "chests", "exits", "sites", "barrels", "houses", "steps", "aggro"];
+const LAYER_DEFAULT = ["camps", "monsters", "chests", "exits", "sites", "barrels", "houses", "steps", "aggro", "hire"];
 const BARREL_COLORS = { red: "#e5484d", yellow: "#f2d14b", blue: "#4d8fe8", orange: "#f08a3c", green: "#4fb86a", purple: "#a56be0",
     white: "#f2f2f2", steaming: "#e5484d", frosty: "#7fc8f0", shocking: "#f2d14b", dirty: "#9a7b4f" };
 
@@ -731,6 +740,18 @@ function drawMap(panel, canvas) {
             (other.items || []).forEach((step, index) => { if (step.at && step.at.x !== undefined && onThisMap(step.at) && !stepDone(step, index)) { marks.push({ x: step.at.x, y: step.at.y, pin: String(index + 1), label: step.at.label }); } });
         }
     }
+    // The hire panel's people: blue when the party can pay, grey with the fee when not yet.
+    let hireTarget = null;
+    if (layers.has("hire")) {
+        for (const other of board.panels || []) {
+            const wishes = other.type === "hire" ? hireWishes(other) : null;
+            if (!wishes || wishes.have.length >= wishes.slots) { continue; }
+            for (const one of wishes.found.slice(0, other.limit || 4)) {
+                marks.push({ x: one.x, y: one.y, color: one.can ? "#62a5e0" : "#8b93a3", label: (one.can ? "hire: " : "at " + one.fee + ": ") + one.profession });
+                if (one.can && !hireTarget) { hireTarget = one; }
+            }
+        }
+    }
     for (const mark of marks) {
         if (!onThisMap(mark)) { continue; }
         const x = Math.max(12, Math.min(width - 12, sx(mark.x))), y = Math.max(12, Math.min(height - 12, sy(mark.y)));
@@ -758,31 +779,31 @@ function drawMap(panel, canvas) {
             g.fillStyle = inside ? "#ffb45414" : "#ffffff0a"; g.fill();
         }
     }
-    if (layers.has("steps") && panel.arrow !== false) {
-        // The way to the first step still open that has a place on this map: a dashed line and an arrowhead.
+    // A dashed line from the party to a place, with the arrowhead near the party so it shows the way even when the
+    // place is off the map's edge.
+    const way = (target, color) => {
+        const fromX = sx(party.x), fromY = sy(party.y), toX = sx(target.x), toY = sy(target.y);
+        const length = Math.hypot(toX - fromX, toY - fromY);
+        if (length <= 40) { return; }
+        const ux = (toX - fromX) / length, uy = (toY - fromY) / length;
+        g.beginPath(); g.moveTo(fromX + ux * 18, fromY + uy * 18); g.lineTo(toX - ux * 14, toY - uy * 14);
+        g.setLineDash([9, 6]); g.strokeStyle = "#0a0c10"; g.lineWidth = 4.5; g.stroke();
+        g.strokeStyle = color; g.lineWidth = 2.5; g.stroke(); g.setLineDash([]);
+        g.save(); g.translate(fromX + ux * 46, fromY + uy * 46); g.rotate(Math.atan2(uy, ux));
+        g.beginPath(); g.moveTo(12, 0); g.lineTo(-7, 8); g.lineTo(-7, -8); g.closePath();
+        g.fillStyle = color; g.fill(); g.strokeStyle = "#0a0c10"; g.lineWidth = 1.5; g.stroke(); g.restore();
+    };
+    if (panel.arrow !== false) {
+        // Blue: the first wanted hireling the party can pay. Gold: the first step still open with a place on this map.
+        if (hireTarget) { way(hireTarget, "#62a5e0"); }
         let target = null;
         for (const other of board.panels || []) {
-            if (other.type !== "steps" || target) { continue; }
+            if (other.type !== "steps" || target || !layers.has("steps")) { continue; }
             (other.items || []).forEach((step, index) => {
                 if (!target && step.at && step.at.x !== undefined && onThisMap(step.at) && !stepDone(step, index)) { target = step.at; }
             });
         }
-        if (target) {
-            const fromX = sx(party.x), fromY = sy(party.y), toX = sx(target.x), toY = sy(target.y);
-            const length = Math.hypot(toX - fromX, toY - fromY);
-            if (length > 40) {
-                const ux = (toX - fromX) / length, uy = (toY - fromY) / length;
-                const endX = toX - ux * 14, endY = toY - uy * 14;
-                g.beginPath(); g.moveTo(fromX + ux * 18, fromY + uy * 18); g.lineTo(endX, endY);
-                g.setLineDash([9, 6]); g.strokeStyle = "#0a0c10"; g.lineWidth = 4.5; g.stroke();
-                g.strokeStyle = "#ffd24a"; g.lineWidth = 2.5; g.stroke(); g.setLineDash([]);
-                // The arrowhead sits near the party, so it shows which way to go even when the step is off the map's edge.
-                const headX = fromX + ux * 46, headY = fromY + uy * 46;
-                g.save(); g.translate(headX, headY); g.rotate(Math.atan2(uy, ux));
-                g.beginPath(); g.moveTo(12, 0); g.lineTo(-7, 8); g.lineTo(-7, -8); g.closePath();
-                g.fillStyle = "#ffd24a"; g.fill(); g.strokeStyle = "#0a0c10"; g.lineWidth = 1.5; g.stroke(); g.restore();
-            }
-        }
+        if (target) { way(target, "#ffd24a"); }
     }
     // The party: an arrow along its heading.
     const px = sx(party.x), py = sy(party.y), angle = -party.heading * Math.PI / 180;
