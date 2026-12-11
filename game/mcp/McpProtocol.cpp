@@ -179,7 +179,10 @@ constexpr std::array<ToolDefinition, 31> Tools = {{
         "shows its unidentified name; an identified one also has its skill, its damage dice or armour, and its "
         "value in gold before any shop's price. sells_for: the most a shop on the party's map pays for the item and "
         "which shop, with Merchant skill and reputation counted (what shops charge: get_shops). identify_for on an "
-        "unidentified item and repair_for on a broken one: the cheapest shop on the map that does it, and its price.",
+        "unidentified item and repair_for on a broken one: the cheapest shop on the map that does it, and its price; party_can_identify / "
+        "party_can_repair: whether the party's own skill (or a follower) does it for free, and identify_needs_skill / "
+        "repair_needs_skill: the score that takes (skill level times 1, 2, 3 for Normal, Expert, Master; Grandmaster "
+        "always).",
         ToolKind::State,
         "inventory",
         MemberArgumentSchema,

@@ -461,6 +461,20 @@ const panels = {
     party() {
         const o = data("get_overview"), sheets = data("get_party") || [];
         if (!o || !o.members) { return '<div class="empty">No party yet.</div>'; }
+        // Items in the shared loot pouch that want identifying or repair, with the cheapest way: under the party.
+        const care = item => {
+            const what = item.unidentified ? "identify" : item.broken ? "repair" : "";
+            if (!what) { return ""; }
+            const free = item["party_can_" + what], shop = item[what + "_for"], needs = item[what + "_needs_skill"];
+            const how = free ? "free: right-click it (the party's own skill does it)"
+                : shop ? `${show(shop.gold)} gold at ${shop.at}` + (needs ? `; your skill falls short of ${needs}` : "")
+                : "no shop on this map does it";
+            const sell = item.sells_for ? `, or sell as is for ${show(item.sells_for.gold)} at ${item.sells_for.at}` : "";
+            return `<span class="tag ${free ? "good" : "gold"}">${what} ${esc(item.name)}: ${esc(how + sell)}</span>`;
+        };
+        const inventory = data("get_inventory") || {};
+        const loose = [...((inventory.pouches || {}).loot || []), ...(inventory.members || []).flatMap(bag => bag.backpack || [])]
+            .map(care).filter(Boolean).join("");
         const advice = equipAdvice();
         return '<div class="party">' + o.members.map((m, i) => {
             const [hp, hpMax] = ratio(m.hp), [sp, spMax] = ratio(m.sp);
@@ -487,7 +501,7 @@ const panels = {
                 <div class="nums"><span>HP ${esc(m.hp)}</span><span>${spMax ? "SP " + esc(m.sp) : ""}</span></div>
                 ${spMax ? `<div class="bar"><i style="width:${sp / spMax * 100}%;background:var(--blue)"></i></div>` : ""}
                 ${xp}<div>${tags.join("")}</div></div>`;
-        }).join("") + "</div>";
+        }).join("") + "</div>" + (loose ? `<div style="margin-top:6px">${loose}</div>` : "");
     },
 
     steps(panel) {

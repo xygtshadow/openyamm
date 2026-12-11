@@ -1016,6 +1016,17 @@ void addSellOffer(
         json[!item.identified ? "identify_for" : "repair_for"] =
             {{"gold", *cheapestService}, {"at", Engine::localize(pServiceHouse->name)}};
     }
+
+    // Whether the party can do it itself, for free: the best Identify Item or Repair Item in the party (or a follower
+    // who does it) against the item's difficulty; who is selected does not matter.
+    if (const ItemDefinition *pDefinition = wantsService ? pItemTable->get(item.objectDescriptionId) : nullptr)
+    {
+        const bool identify = !item.identified;
+        json[identify ? "party_can_identify" : "party_can_repair"] =
+            identify ? party.canIdentifyItem(*pDefinition) : party.canRepairItem(*pDefinition);
+        json[identify ? "identify_needs_skill" : "repair_needs_skill"] =
+            ItemRuntime::identifyRepairDifficulty(*pDefinition);
+    }
 }
 
 Json inventoryJson(const GameSession &session, const Party &party, const IGameplayWorldRuntime &worldRuntime)
