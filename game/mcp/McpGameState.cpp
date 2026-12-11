@@ -14,6 +14,7 @@
 #include "game/gameplay/GameMechanics.h"
 #include "game/gameplay/GameplayRuntimeInterfaces.h"
 #include "game/gameplay/HouseInteraction.h"
+#include "game/gameplay/InteractiveDecorationRules.h"
 #include "game/gameplay/HouseServiceRuntime.h"
 #include "game/gameplay/MasteryTeacherDialog.h"
 #include "game/gameplay/NpcFollowerTypes.h"
@@ -2851,6 +2852,125 @@ Json mapLootJson(
 }
 
 // The map's scripted things besides its houses' doors: what each is called, where it is, what it says and its script.
+const char *interactiveDecorationKind(InteractiveDecorationFamily family)
+{
+    switch (family)
+    {
+        case InteractiveDecorationFamily::Barrel:
+            return "barrel";
+
+        case InteractiveDecorationFamily::Cauldron:
+            return "cauldron";
+
+        case InteractiveDecorationFamily::TrashHeap:
+        case InteractiveDecorationFamily::MightAndMagicSixTrashHeap:
+            return "trash_heap";
+
+        case InteractiveDecorationFamily::CampFire:
+            return "campfire";
+
+        case InteractiveDecorationFamily::Cask:
+            return "cask";
+
+        case InteractiveDecorationFamily::FlourSack:
+            return "flour_sack";
+
+        case InteractiveDecorationFamily::LargeBag:
+            return "large_bag";
+
+        case InteractiveDecorationFamily::Bucket:
+            return "bucket";
+
+        case InteractiveDecorationFamily::Crystal:
+            return "crystal";
+
+        case InteractiveDecorationFamily::GoldBag:
+            return "gold_bag";
+
+        case InteractiveDecorationFamily::None:
+            break;
+    }
+
+    return "decoration";
+}
+
+// The map's barrels, cauldrons, campfires and the like: decorations with no event of their own, whose state (what a
+// barrel holds) picks one of the ruleset's shared events. They are numbered as the world numbers them.
+template<typename Entity>
+void addInteractiveDecorations(
+    std::vector<std::pair<double, Json>> &placed,
+    const std::vector<Entity> &entities,
+    const DecorationTable &table,
+    const GameSession &session,
+    const IGameplayWorldRuntime &worldRuntime,
+    const MapAssetInfo &map)
+{
+    const EventRuntimeState *pEventState = worldRuntime.eventRuntimeState();
+
+    if (pEventState == nullptr)
+    {
+        return;
+    }
+
+    size_t decorVarIndex = 0;
+
+    for (const Entity &entity : entities)
+    {
+        if (entity.scriptEventId() != 0)
+        {
+            continue;
+        }
+
+        const DecorationEntry *pDecoration = table.resolveMapDecoration(entity.decorationListId, entity.name).pEntry;
+
+        if (pDecoration == nullptr)
+        {
+            continue;
+        }
+
+        const std::optional<InteractiveDecorationBindingSpec> spec =
+            resolveInteractiveDecorationBindingSpec(*pDecoration, entity.name);
+
+        if (!spec || decorVarIndex >= pEventState->decorVars.size())
+        {
+            continue;
+        }
+
+        const uint8_t state = pEventState->decorVars[decorVarIndex++];
+        const std::optional<uint16_t> eventId = interactiveDecorationEventId(
+            state, spec->baseEventId, spec->eventCount, spec->hideWhenCleared, spec->fixedEvent);
+
+        if (!eventId)
+        {
+            // Used up and gone (an eaten campfire), or a family without events.
+            continue;
+        }
+
+        Json json = {{"event", *eventId}, {"kind", interactiveDecorationKind(spec->family)}, {"state", state}};
+
+        if (const std::optional<NpcDialogTable::ResolvedTopic> topic =
+                session.data().npcDialogTable().getTopicById(*eventId); topic && !topic->topic.empty())
+        {
+            json["name"] = topic->topic;
+        }
+
+        if (map.globalEventProgram)
+        {
+            if (const std::optional<ScriptedEventProgram::LearnedEffect> effect =
+                    map.globalEventProgram->learnedEffect(*eventId))
+            {
+                json["effect"] = effect->effect;
+            }
+        }
+
+        const double x = double(entity.x);
+        const double y = double(entity.y);
+        addBearing(json, worldRuntime, x, y);
+        placed.emplace_back(
+            std::hypot(x - double(worldRuntime.partyX()), y - double(worldRuntime.partyY())), std::move(json));
+    }
+}
+
 Json mapEventsJson(const GameSession &session, const IGameplayWorldRuntime &worldRuntime, const MapAssetInfo *pMap)
 {
     constexpr size_t MaxScriptLength = 1200;
@@ -2914,6 +3034,18 @@ Json mapEventsJson(const GameSession &session, const IGameplayWorldRuntime &worl
         }
 
         placed.emplace_back(distance, std::move(json));
+    }
+
+    if (pMap->outdoorMapData && pMap->outdoorDecorationBillboardSet)
+    {
+        addInteractiveDecorations(placed, pMap->outdoorMapData->entities,
+            pMap->outdoorDecorationBillboardSet->decorationTable, session, worldRuntime, *pMap);
+    }
+
+    if (pMap->indoorMapData && pMap->indoorDecorationBillboardSet)
+    {
+        addInteractiveDecorations(placed, pMap->indoorMapData->entities,
+            pMap->indoorDecorationBillboardSet->decorationTable, session, worldRuntime, *pMap);
     }
 
     std::stable_sort(placed.begin(), placed.end(), [](const auto &left, const auto &right)
@@ -2989,6 +3121,7 @@ Json mapActorsJson(const GameSession &session, const IGameplayWorldRuntime &worl
 {
     const MonsterTable &monsters = session.data().monsterTable();
     const float turns = worldRuntime.gameplayCameraYawRadians() / (Pi * 2.0f);
+    const EventRuntimeState *pEventState = worldRuntime.eventRuntimeState();
     Json actors = Json::array();
 
     for (size_t actorIndex = 0; actorIndex < worldRuntime.mapActorCount(); ++actorIndex)
@@ -3023,6 +3156,14 @@ Json mapActorsJson(const GameSession &session, const IGameplayWorldRuntime &worl
             {
                 json["has_seen_the_party"] = true;
             }
+
+            // How near the party may come before it notices: its relation's range until it has, the world's after.
+            GameplayActorTargetPolicyState policy = {};
+            policy.monsterId = actor.monsterId;
+            policy.hostileToParty = true;
+            policy.actorId = actor.actorId;
+            json["notice_range"] = std::lround(session.gameplayActorService().partyNoticeRange(
+                policy, actor.hasDetectedParty, pEventState != nullptr ? &pEventState->monsterRelationOverrides : nullptr));
         }
 
         actors.push_back(std::move(json));

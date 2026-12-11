@@ -53,6 +53,7 @@ b, strong { color: #fff; }
 .t-steps li.done .what { color: var(--faint); text-decoration: line-through; }
 .t-steps li.done .detail { display: none; }
 .t-steps .detail { grid-column: 2; color: var(--dim); font-size: 0.9em; } .t-steps .detail p { margin: 0; }
+.t-steps .guard { grid-column: 2; font-size: 0.88em; }
 .t-steps .way { color: var(--blue); white-space: nowrap; }
 table { width: 100%; border-collapse: collapse; font-size: 0.93em; }
 th { text-align: left; font-weight: 500; color: var(--faint); font-size: 0.85em; padding: 2px 8px 2px 0; }
@@ -230,6 +231,27 @@ function onThisMap(place) {
         || String(map.file).toLowerCase() === String(place.map).toLowerCase();
 }
 
+// The hostile monsters that would notice the party at (x, y): each within its own notice range of the spot.
+function guards(x, y) {
+    const actors = (data("get_map_actors") || {}).actors;
+    if (!actors || x === undefined) { return null; }
+    const names = new Map();
+    let count = 0, top = 0;
+    for (const actor of actors) {
+        if (!actor.hostile || Math.hypot(actor.x - x, actor.y - y) > (actor.notice_range || 5120)) { continue; }
+        count++; top = Math.max(top, actor.level || 0); names.set(actor.name, (names.get(actor.name) || 0) + 1);
+    }
+    const list = [...names].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${n} ${name}`).join(", ");
+    return { count, top, list, text: count ? `${count} in range (${list})` : "nothing in range" };
+}
+
+function guardHtml(x, y) {
+    const found = guards(x, y);
+    if (!found) { return ""; }
+    return found.count ? `<span class="guard" style="color:${threatColor(found.top)}">${esc(found.text)}, highest level ${found.top}</span>`
+        : `<span class="guard" style="color:var(--green, #6fcf8a)">nothing in aggro range</span>`;
+}
+
 function where(x, y) {
     const position = (data("get_overview") || {}).position;
     if (!position || x === undefined) { return ""; }
@@ -364,6 +386,7 @@ const panels = {
             if (next) { nextFound = true; }
             const way = step.at && !done ? ` <span class="way">${esc(onThisMap(step.at) ? where(step.at.x, step.at.y) : "in " + step.at.map)}</span>` : "";
             return `<li class="${done ? "done" : next ? "next" : ""}"><span class="what">${rich(step.text).replace(/^<p>|<\/p>$/g, "")}${way}</span>
+                ${step.at && !done && onThisMap(step.at) && step.guards !== false ? guardHtml(step.at.x, step.at.y) : ""}
                 ${step.detail ? `<span class="detail">${rich(step.detail)}</span>` : ""}</li>`;
         });
         return `<ol>${items.join("")}</ol>`;
@@ -382,7 +405,9 @@ const panels = {
         if (!rows.length) { return `<div class="empty">${esc(panel.empty || "Nothing.")}</div>`; }
         const columns = panel.columns || [];
         const cell = (column, row) => {
-            let value = column.field === "@where" ? where(row.x, row.y) : fill(column.field, row);
+            let value = column.field === "@where" ? where(row.x, row.y)
+                : column.field === "@guards" ? (guards(row.x, row.y) || {}).count ?? ""
+                : column.field === "@guard_names" ? (guards(row.x, row.y) || {}).list ?? "" : fill(column.field, row);
             const style = column.color === "threat" ? ` style="color:${threatColor(Number(pick(row, column.color_field || column.field)))}"` : "";
             return `<td class="${column.num ? "num" : ""}"${style}>${esc(show(value))}</td>`;
         };
@@ -421,7 +446,9 @@ const panels = {
 
 // ---------- the map
 
-const LAYER_DEFAULT = ["camps", "monsters", "chests", "exits", "sites", "houses", "steps"];
+const LAYER_DEFAULT = ["camps", "monsters", "chests", "exits", "sites", "barrels", "houses", "steps", "aggro"];
+const BARREL_COLORS = { red: "#e5484d", yellow: "#f2d14b", blue: "#4d8fe8", orange: "#f08a3c", green: "#4fb86a", purple: "#a56be0",
+    white: "#f2f2f2", steaming: "#e5484d", frosty: "#7fc8f0", shocking: "#f2d14b", dirty: "#9a7b4f" };
 
 function drawMap(panel, canvas) {
     const layout = data("get_map_layout"), actors = data("get_map_actors");
@@ -503,6 +530,17 @@ function drawMap(panel, canvas) {
             if (names) { label(site.kind || site.name, sx(site.x), sy(site.y) + 14, "#c9bbf3", 10); }
         }
     }
+    if (layers.has("barrels")) {
+        // Stat barrels and resistance cauldrons that still hold something, in the colour of their contents.
+        for (const thing of data("get_map_events") || []) {
+            if ((thing.kind !== "barrel" && thing.kind !== "cauldron") || !thing.effect || thing.x === undefined) { continue; }
+            const x = sx(thing.x), y = sy(thing.y);
+            g.beginPath(); g.arc(x, y, 4.5, 0, 7);
+            g.fillStyle = BARREL_COLORS[String(thing.name || "").split(" ")[0].toLowerCase()] || "#c9a36a"; g.fill();
+            g.strokeStyle = "#14100a"; g.lineWidth = 1.2; g.stroke();
+            if (names) { label(thing.effect, x, y - 8, "#f0e6d2", 10); }
+        }
+    }
     if (layers.has("monsters")) {
         for (const actor of actors.actors || []) {
             if (!actor.hostile && panel.peaceful === false) { continue; }
@@ -551,6 +589,25 @@ function drawMap(panel, canvas) {
         g.strokeStyle = "#1a1405"; g.lineWidth = 1.5; g.stroke();
         if (mark.pin) { g.font = "700 12px system-ui"; g.textAlign = "center"; g.fillStyle = "#1a1405"; g.fillText(mark.pin, x, y + 4); }
         if (mark.label) { label(mark.label, x, y - (mark.pin ? 14 : 10), mark.color || "#f1d9a0", 12); }
+    }
+    if (layers.has("aggro")) {
+        // How near the party can come unnoticed: one ring per notice range among hostile monsters that have not seen
+        // it yet, and a ring on each monster the party is already inside the range of.
+        const ranges = new Map();
+        for (const actor of actors.actors || []) {
+            if (!actor.hostile || actor.has_seen_the_party || !actor.notice_range) { continue; }
+            const distance = Math.hypot(actor.x - party.x, actor.y - party.y);
+            ranges.set(actor.notice_range, Math.min(ranges.get(actor.notice_range) ?? Infinity, distance));
+            if (distance <= actor.notice_range) {
+                g.beginPath(); g.arc(sx(actor.x), sy(actor.y), 6, 0, 7); g.strokeStyle = "#ffb454"; g.lineWidth = 1.5; g.stroke();
+            }
+        }
+        for (const [range, nearest] of ranges) {
+            const inside = nearest <= range;
+            g.beginPath(); g.arc(sx(party.x), sy(party.y), range * scale, 0, 7);
+            g.setLineDash([6, 5]); g.strokeStyle = inside ? "#ffb454" : "#ffffffb0"; g.lineWidth = inside ? 2 : 1.3; g.stroke(); g.setLineDash([]);
+            g.fillStyle = inside ? "#ffb45414" : "#ffffff0a"; g.fill();
+        }
     }
     // The party: an arrow along its heading.
     const px = sx(party.x), py = sy(party.y), angle = -party.heading * Math.PI / 180;

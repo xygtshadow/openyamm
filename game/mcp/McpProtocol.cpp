@@ -345,7 +345,8 @@ constexpr std::array<ToolDefinition, 31> Tools = {{
         "get_map_actors",
         "For a client that draws the party's map: where the party stands and faces (heading in degrees counted "
         "counter-clockwise from east) and every living monster and person of the map with x, y, z, name, level, hp, "
-        "whether it is hostile and whether it has seen the party. Long on a town map: get_map_monsters sums it up.",
+        "whether it is hostile and whether it has seen the party. A hostile one has notice_range: how near the party "
+        "may come before it notices (wider once it has). Long on a town map: get_map_monsters sums it up.",
         ToolKind::State,
         "map_actors",
         NoArgumentsSchema,
@@ -380,7 +381,9 @@ constexpr std::array<ToolDefinition, 31> Tools = {{
         "and trees, teleporters, traps, pedestals, signs, chests. Each has its name, what it says, and its script as "
         "written (a few lines of Lua: the conditions it checks, what it gives, where it sends the party), which "
         "answers what a switch does, what a well gives and how often, which key a door wants, and what a puzzle's "
-        "order is. text narrows it (\"well\", \"key\", \"MoveToMap\"). Houses' doors are in get_map.",
+        "order is. Barrels, cauldrons, campfires and the like are listed too, without a script: kind, name and, while "
+        "one still holds something, effect (\"+2 Might\", for whoever drinks). text narrows it (\"well\", \"key\", "
+        "\"MoveToMap\", \"barrel\"). Houses' doors are in get_map.",
         ToolKind::State,
         "map_events",
         TextArgumentSchema,
