@@ -324,7 +324,8 @@ constexpr std::array<ToolDefinition, 31> Tools = {{
         "get_map_loot",
         "What can be picked up on the party's map: every chest with where it is (dir, dist), whether it is trapped "
         "and whether it was opened, and what is in it (what it will hold when opened; random items are rolled the "
-        "way the game will roll them), and the items lying on the ground. traps: whether the party's "
+        "way the game will roll them), the items lying on the ground, and corpses: the dead that still hold something, "
+        "with where each lies and what its satchel is worth. traps: whether the party's "
         "best Disarm Traps opens this map's trapped chests safely (it is certain, not rolled), and if not what a "
         "trap does: its damage, its kind, whom it hits and each member's chance to avoid it. A full spoiler of the "
         "map's treasure.",

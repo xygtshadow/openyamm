@@ -2863,6 +2863,46 @@ Json mapLootJson(
     }
 
     json["on_the_ground"] = std::move(ground);
+
+    // The dead that still hold something: where each lies and what its satchel is worth (gold plus items).
+    std::vector<std::pair<double, Json>> corpsesFound;
+
+    for (size_t actorIndex : worldRuntime.lootableCorpseActorIndices())
+    {
+        GameplayRuntimeActorState actor;
+        const std::optional<uint32_t> value = worldRuntime.corpseLootValue(actorIndex);
+
+        if (!value || *value == 0 || !worldRuntime.actorRuntimeState(actorIndex, actor))
+        {
+            continue;
+        }
+
+        Json corpse = Json::object();
+        const MonsterTable::MonsterStatsEntry *pStats = session.data().monsterTable().findStatsById(actor.monsterId);
+
+        if (pStats != nullptr)
+        {
+            corpse["name"] = Engine::localize(pStats->name);
+        }
+
+        corpse["value"] = *value;
+        addBearing(corpse, worldRuntime, actor.preciseX, actor.preciseY);
+        corpsesFound.emplace_back(std::hypot(double(actor.preciseX) - double(worldRuntime.partyX()),
+            double(actor.preciseY) - double(worldRuntime.partyY())), std::move(corpse));
+    }
+
+    std::stable_sort(corpsesFound.begin(), corpsesFound.end(), [](const auto &left, const auto &right)
+    {
+        return left.first < right.first;
+    });
+    Json corpses = Json::array();
+
+    for (auto &[distance, corpse] : corpsesFound)
+    {
+        corpses.push_back(std::move(corpse));
+    }
+
+    json["corpses"] = std::move(corpses);
     return json;
 }
 

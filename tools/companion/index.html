@@ -356,15 +356,22 @@ function equipAdvice() {
     };
     const plain = item => !/ of /.test(item.name || "");
     const best = {};
-    for (const owner of bags) {
+    // The shared "New loot" pouch counts as a pack of its own.
+    const pouch = ((data("get_inventory") || {}).pouches || {}).loot || [];
+    for (const owner of [...bags, { name: "the New loot pouch", backpack: pouch }]) {
         for (const item of owner.backpack || []) {
             const slot = SLOT[item.kind];
-            if (!slot || item.broken) { continue; }
+            if (!slot || item.broken || item.unidentified) { continue; }
             let pick = null;
             for (const bag of bags) {
                 const sheet = sheets.find(other => other.name === bag.name) || {}, worn = bag.equipped || {};
                 const skills = Object.keys(sheet.skills || {});
-                if (item.skill && item.skill !== "Misc" && !skills.some(name => name.startsWith(item.skill))) { continue; }
+                // Without the skill the item is still worth naming to someone whose class can learn it.
+                let learn = "";
+                if (item.skill && item.skill !== "Misc" && !skills.some(name => name.startsWith(item.skill))) {
+                    learn = Object.keys(sheet.can_learn || {}).find(name => name.startsWith(item.skill)) || "";
+                    if (!learn) { continue; }
+                }
                 let gain = 0, why = "";
                 if (slot === "ring") {
                     const rings = Object.keys(worn).filter(key => key.startsWith("ring_")).length;
@@ -386,14 +393,14 @@ function equipAdvice() {
                 }
                 // Equal gain: armour goes to whoever has the least of it, anything else stays with its carrier.
                 const need = item.armor !== undefined ? -(sheet.armor_class || 0) : (bag.name === owner.name ? 1 : 0);
-                if (gain > 0 && (!pick || gain > pick.gain || (gain === pick.gain && need > pick.need))) {
-                    pick = { member: bag.name, gain, why, need };
-                }
+                const better = !pick || (!learn && pick.learn) || (!learn === !pick.learn && (gain > pick.gain || (gain === pick.gain && need > pick.need)));
+                if (learn && !(item.armor !== undefined && gain >= 5)) { continue; }
+                if (gain > 0 && better) { pick = { member: bag.name, gain, why, need, learn }; }
             }
             if (!pick) { continue; }
             const key = pick.member + "|" + (slot === "ring" ? "ring" + item.item_id : slot);
             if (!best[key] || pick.gain > best[key].gain) {
-                best[key] = { member: pick.member, gain: pick.gain, item: item.name, owner: owner.name, why: pick.why };
+                best[key] = { member: pick.member, gain: pick.gain, item: item.name, owner: owner.name, why: pick.why, learn: pick.learn };
             }
         }
     }
@@ -467,8 +474,9 @@ const panels = {
             const brokenInPack = (bags.backpack || []).filter(item => item.broken).length;
             if (brokenInPack) { tags.push(`<span class="tag">${brokenInPack} broken in pack</span>`); }
             for (const tip of advice[m.name] || []) {
-                const from = tip.owner === m.name ? "" : ` from ${tip.owner}'s pack`;
-                tags.push(`<span class="tag good" title="${esc(tip.why)}">equip: ${esc(tip.item)}${esc(from)}</span>`);
+                const from = tip.owner === m.name ? "" : tip.owner.startsWith("the ") ? ` from ${tip.owner}` : ` from ${tip.owner}'s pack`;
+                if (tip.learn) { tags.push(`<span class="tag gold" title="${esc(tip.why)}">learn ${esc(tip.learn)}, then equip: ${esc(tip.item)}${esc(from)}</span>`); }
+                else { tags.push(`<span class="tag good" title="${esc(tip.why)}">equip: ${esc(tip.item)}${esc(from)}</span>`); }
             }
             if (m.skill_points) { tags.push(`<span class="tag gold">${m.skill_points} skill pts</span>`); }
             if (sheet.next_level_at && sheet.experience >= sheet.next_level_at) { tags.push('<span class="tag good">can train</span>'); }
@@ -626,7 +634,7 @@ const panels = {
 
 // ---------- the map
 
-const LAYER_DEFAULT = ["camps", "monsters", "chests", "exits", "sites", "barrels", "houses", "steps", "aggro", "hire"];
+const LAYER_DEFAULT = ["camps", "monsters", "chests", "exits", "sites", "barrels", "houses", "steps", "aggro", "hire", "loot"];
 const BARREL_COLORS = { red: "#e5484d", yellow: "#f2d14b", blue: "#4d8fe8", orange: "#f08a3c", green: "#4fb86a", purple: "#a56be0",
     white: "#f2f2f2", steaming: "#e5484d", frosty: "#7fc8f0", shocking: "#f2d14b", dirty: "#9a7b4f" };
 
@@ -743,6 +751,26 @@ function drawMap(panel, canvas) {
             const x = sx(chest.x), y = sy(chest.y);
             if (chest.opened) { g.strokeStyle = "#6b6351"; g.lineWidth = 1; g.strokeRect(x - 3.5, y - 3.5, 7, 7); }
             else { g.fillStyle = "#e3b657"; g.fillRect(x - 4.5, y - 4.5, 9, 9); g.strokeStyle = "#1a1405"; g.lineWidth = 1; g.strokeRect(x - 4.5, y - 4.5, 9, 9); }
+        }
+    }
+    if (layers.has("loot")) {
+        // What lies on the ground: a small green diamond; named when the view is close, or always when it is not a herb.
+        for (const item of (data("get_map_loot") || {}).on_the_ground || []) {
+            if (item.x === undefined) { continue; }
+            const x = sx(item.x), y = sy(item.y), plant = item.kind === "Herb" || item.kind === "Reagent";
+            g.beginPath(); g.moveTo(x, y - 5); g.lineTo(x + 5, y); g.lineTo(x, y + 5); g.lineTo(x - 5, y); g.closePath();
+            g.fillStyle = plant ? "#5fbf6b" : "#7ee0ff"; g.fill(); g.strokeStyle = "#0a0c10"; g.lineWidth = 1; g.stroke();
+            if (!plant || names) { label(item.name, x, y - 9, plant ? "#a9e0b0" : "#c8f2ff", 11); }
+        }
+    }
+    if (layers.has("loot")) {
+        // The dead that still hold something: a gold cross.
+        for (const corpse of (data("get_map_loot") || {}).corpses || []) {
+            if (corpse.x === undefined) { continue; }
+            const x = sx(corpse.x), y = sy(corpse.y);
+            g.beginPath(); g.moveTo(x - 5, y - 5); g.lineTo(x + 5, y + 5); g.moveTo(x + 5, y - 5); g.lineTo(x - 5, y + 5);
+            g.strokeStyle = "#0a0c10"; g.lineWidth = 4.5; g.stroke(); g.strokeStyle = "#ffd24a"; g.lineWidth = 2.2; g.stroke();
+            if (names) { label("loot " + show(corpse.value), x, y - 9, "#ffe08a", 11); }
         }
     }
     if (layers.has("exits")) {
