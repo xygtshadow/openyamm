@@ -10,7 +10,10 @@ OPENYAMM_MCP_PORT=39393 OPENYAMM_MCP_PAGES=tools/companion ./build/game/openyamm
 
 The page decides nothing. It draws `board.json` (in this folder, read again every two seconds), which an assistant
 following the game writes and rewrites. `watch.py` tells the assistant when to: it waits for a game event (new map,
-quest taken or ended, level gained, a member ill or down, a camp wiped out, the game closing), prints it and exits.
+quest taken or ended, level gained, a skill or mastery learned, a member ill or down, an item broken, a camp wiped
+out, a shop restocked, a wanted hireling on the map, a gold target reached, the game closing), prints it and exits.
+The targets are the board's: `"watch": {"gold": [2000], "hirelings": ["Teacher"]}` (without `hirelings`, the
+professions of the board's `hire` panel).
 `board.json` is the player's own state and is not part of the repository.
 
 ## board.json
@@ -27,7 +30,7 @@ uses (positions every second, the rest every few seconds).
 | --- | --- |
 | `status` | none: map, date, time, gold, food, facing, reputation |
 | `note` | `text` (`**bold**`, `` `code` ``, lines starting with `- `), `tone`: `plan`, `warn`, `danger`, `good` |
-| `party` | none: hit and spell point bars, conditions, skill points, who can train |
+| `party` | none: hit and spell point bars, conditions, skill points, who can train. A broken item a member wears or wields shows as a red tag; broken items in the pack are counted. |
 | `steps` | `items`: `text`, `detail`, `at` (`x`, `y`, `map`, `label`: shown on the map as a numbered pin and as a direction), `done_when` (below), `done`, `id`, `sticky` (default true: once done, stays done). A click on a step ticks or unticks it by hand. |
 | `map` | `height` (share of the window, default 0.45), `view`: `follow`, `all` or `{x, y, span}`; `span` (world units across when following); `show`: any of `camps`, `monsters`, `chests`, `exits`, `sites`, `barrels` (stat barrels and cauldrons that still hold something), `houses`, `steps`, `aggro` (a dashed ring around the party at each range at which a hostile monster that has not seen it would notice it; amber once one is inside); `peaceful: false` hides peaceful dots; `marks`: `{x, y, map, label, color, pin}`; `dim` (picture opacity). A dashed line with an arrowhead leads from the party to the first open step that has a place on this map (`"arrow": false` turns it off). A click switches between following and the whole map. |
 | `table` | `tool`, `args`, `rows` (path to a list), `where`: `[{field, op, value}]`, `sort`: `{field, desc}`, `limit`, `columns`: `{label, field, num, color: "threat"}`, `empty`. A column field is a path, a template (`"{count} x {name}"`) or `@where` (direction and distance of the row's `x`, `y`). `@guards` counts the hostile monsters that would notice the party at the row's `x`, `y` and `@guard_names` lists them. A step with `at` shows the same under its text (`"guards": false` turns that off). |

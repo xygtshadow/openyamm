@@ -4,13 +4,19 @@
     python3 -I tools/companion/watch.py [--port 39393] [--settle 15]
 
 It polls the game's MCP server (tools/MCP.md) every two seconds and compares with what it saw first. When the map
-changes, a quest is taken or ended, a member gains a level, can train, falls ill or drops, a hostile camp is wiped
-out or the game closes, it keeps collecting for --settle seconds (things come in bursts), prints one line per event
-and exits with 0. An assistant runs it in the background and is woken by its exit, rewrites board.json and starts it
+changes, a quest is taken or ended, a member gains a level, can train, learns a skill or a mastery, falls ill or
+drops, an item breaks, a hostile camp is wiped out, a shop restocks, a wanted hireling turns up, the party's gold
+reaches a target or the game closes, it keeps collecting for --settle seconds (things come in bursts), prints one
+line per event and exits with 0.
+
+What it watches for by name comes from board.json beside it: "watch": {"gold": [2000], "hirelings": ["Teacher"]};
+without "hirelings" the professions of the board's hire panel are used. An assistant runs it in the background and is woken by its exit, rewrites board.json and starts it
 again. Before the game is up it waits without a word.
 """
 import argparse
+import collections
 import json
+import os
 import sys
 import time
 import urllib.request
@@ -36,7 +42,51 @@ def call(port, tool, arguments=None):
     return None
 
 
-def snapshot(port):
+def wishes():
+    """The board's gold targets and wanted professions, read afresh each time: the board changes while this runs."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "board.json"), encoding="utf-8") as file:
+            board = json.load(file)
+    except (OSError, ValueError):
+        return [], []
+    watch = board.get("watch", {})
+    wanted = watch.get("hirelings")
+    if wanted is None:
+        wanted = [wish.get("profession") for panel in board.get("panels", []) if panel.get("type") == "hire"
+                  for wish in panel.get("want", [])]
+    return sorted(watch.get("gold", [])), [name for name in wanted if name]
+
+
+def slow_snapshot(port):
+    """The larger answers, asked for less often: skills, broken items, who is for hire, the shops' shelves."""
+    party = call(port, "get_party") or []
+    inventory = call(port, "get_inventory") or {}
+    actors = call(port, "get_map_actors") or {}
+    here = call(port, "get_map") or {}
+    shops = call(port, "get_shops") or []
+    skills = {member.get("name"): {skill: facts.get("mastery") for skill, facts in (member.get("skills") or {}).items()}
+              for member in party}
+    broken = set()
+    for member in inventory.get("members", []):
+        items = list((member.get("equipped") or {}).values()) + list(member.get("backpack") or [])
+        broken.update(f"{member.get('name')}'s {item.get('name')}" for item in items if item.get("broken"))
+    for_hire = {}
+    for actor in actors.get("actors", []):
+        if actor.get("hire_fee") and actor.get("profession"):
+            for_hire.setdefault(actor["profession"], f"{actor.get('person')} ({actor['hire_fee']} gold)")
+    for house in here.get("houses", []):
+        for person in house.get("people", []):
+            if person.get("hire_fee") and person.get("profession"):
+                for_hire.setdefault(person["profession"], f"{person.get('name')} ({person['hire_fee']} gold, lives here)")
+    shelves = {}
+    for shop in shops:
+        goods = collections.Counter(item.get("name") for key in ("stock", "spellbooks") for item in shop.get(key, []))
+        if goods:
+            shelves[shop.get("name")] = dict(goods)
+    return {"skills": skills, "broken": sorted(broken), "for_hire": for_hire, "shelves": shelves}
+
+
+def snapshot(port, slow=None):
     overview = call(port, "get_overview")
     if not overview or "map" not in overview:
         return {"in_game": False}
@@ -59,7 +109,36 @@ def snapshot(port):
         "members": members,
         "camps": len([c for c in monsters.get("hostile_camps", []) if c.get("count", 0) >= 3]),
         "hostile": monsters.get("hostile_alive", 0),
+        "gold": overview.get("gold", 0),
+        "slow": slow,
     }
+
+
+def slow_differences(old, new, map_changed):
+    events = []
+    _, wanted = wishes()
+    for name, skills in new["skills"].items():
+        before = old["skills"].get(name)
+        if before is None:
+            continue
+        for skill, mastery in skills.items():
+            if skill not in before:
+                events.append(f"{name} learned {skill}")
+            elif mastery != before[skill]:
+                events.append(f"{name} is now {mastery} in {skill}")
+    for item in new["broken"]:
+        if item not in old["broken"]:
+            events.append(f"{item} broke")
+    for profession in wanted:
+        # On a new map everyone is new; on the same one only those who were not there before.
+        if profession in new["for_hire"] and (map_changed or profession not in old["for_hire"]):
+            events.append(f"for hire here: {profession}, {new['for_hire'][profession]}")
+    if not map_changed:
+        for shop, goods in new["shelves"].items():
+            before = old["shelves"].get(shop)
+            if before is not None and any(count > before.get(item, 0) for item, count in goods.items()):
+                events.append(f"{shop} has new stock")
+    return events
 
 
 def differences(old, new):
@@ -90,6 +169,11 @@ def differences(old, new):
                 events.append(f"{name} is {condition}")
         if now["down"] and not before["down"]:
             events.append(f"{name} is down (0 hp)")
+    for target in wishes()[0]:
+        if old["gold"] < target <= new["gold"]:
+            events.append(f"the party has {new['gold']} gold (target {target})")
+    if old.get("slow") and new.get("slow"):
+        events += slow_differences(old["slow"], new["slow"], old["map"] != new["map"])
     if old["map"] == new["map"]:
         if new["camps"] < old["camps"]:
             events.append(f"a hostile camp was wiped out ({new['camps']} camps and {new['hostile']} hostile monsters left)")
@@ -108,10 +192,16 @@ def main():
     events = []
     first_event_time = None
     failures = 0
+    polls = 0
+    slow = None
 
     while True:
         try:
-            now = snapshot(options.port)
+            # The larger answers every fifth poll (ten seconds); in between the last ones stand.
+            if polls % 5 == 0:
+                slow = slow_snapshot(options.port)
+            polls += 1
+            now = snapshot(options.port, slow)
             failures = 0
         except (OSError, ValueError):
             now = None
@@ -131,7 +221,8 @@ def main():
                 first_event_time = first_event_time or time.monotonic()
                 # Keep comparing with the first state for members and quests, but follow the map and the camps.
                 base = dict(base, in_game=now["in_game"], map=now.get("map"), camps=now.get("camps"),
-                            hostile=now.get("hostile"), quests=now.get("quests", []), members=now.get("members", {}))
+                            hostile=now.get("hostile"), quests=now.get("quests", []), members=now.get("members", {}),
+                            gold=now.get("gold", 0), slow=now.get("slow"))
 
         if first_event_time is not None and time.monotonic() - first_event_time >= options.settle:
             print("\n".join(events))

@@ -373,6 +373,11 @@ const panels = {
             const sheet = sheets[i] || {};
             const tags = [];
             for (const c of m.conditions || []) { tags.push(`<span class="tag bad">${esc(c)}</span>`); }
+            // Broken gear: what is worn or wielded does nothing until repaired; a broken item in the pack is only noted.
+            const bags = ((data("get_inventory") || {}).members || []).find(other => other.name === m.name) || {};
+            for (const item of Object.values(bags.equipped || {})) { if (item.broken) { tags.push(`<span class="tag bad">broken: ${esc(item.name)}</span>`); } }
+            const brokenInPack = (bags.backpack || []).filter(item => item.broken).length;
+            if (brokenInPack) { tags.push(`<span class="tag">${brokenInPack} broken in pack</span>`); }
             if (m.skill_points) { tags.push(`<span class="tag gold">${m.skill_points} skill pts</span>`); }
             if (sheet.next_level_at && sheet.experience >= sheet.next_level_at) { tags.push('<span class="tag good">can train</span>'); }
             const xp = sheet.next_level_at ? `<div class="nums"><span>xp ${show(sheet.experience)}</span><span>next ${show(sheet.next_level_at)}</span></div>` : "";
