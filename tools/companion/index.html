@@ -535,6 +535,7 @@ const panels = {
         const columns = panel.columns || [];
         const cell = (column, row) => {
             let value = column.field === "@where" ? where(row.x, row.y)
+                : column.field === "@water" ? (row.water_to_cross ? `${show(row.water_to_cross)} water, -${row.wade_hp_percent}% HP` : "")
                 : column.field === "@guards" ? (guards(row.x, row.y) || {}).count ?? ""
                 : column.field === "@guard_names" ? (guards(row.x, row.y) || {}).list ?? "" : fill(column.field, row);
             const style = column.color === "threat" ? ` style="color:${threatColor(Number(pick(row, column.color_field || column.field)))}"` : "";

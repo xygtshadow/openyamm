@@ -25,6 +25,7 @@
 #include "game/items/ItemRuntime.h"
 #include "game/items/PriceCalculator.h"
 #include "game/maps/MapAssetLoader.h"
+#include "game/outdoor/OutdoorGeometryUtils.h"
 #include "game/party/Party.h"
 #include "game/party/SkillData.h"
 #include "game/party/SpellSchool.h"
@@ -51,6 +52,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <limits>
 #include <map>
 #include <optional>
@@ -194,8 +196,164 @@ Json minutesLeftJson(float remainingSeconds)
 }
 
 // Where (x, y) is seen from the party: the compass direction and the distance in map units.
+// How much deep water lies between the party and each terrain cell of the outdoor map, on the route that crosses the
+// least of it. Deep water (water terrain) drowns a party without Water Walk or flight: a tenth of each member's hit
+// points every second. A cell under a building's footprint (a bridge, a dock) counts as dry. Slopes too steep to climb
+// are not judged. Set for the state being built (buildMcpGameState) and worked out on first use.
+struct WadeField
+{
+    const OutdoorMapData *pMapData = nullptr;
+    double partyX = 0.0;
+    double partyY = 0.0;
+    bool built = false;
+    std::vector<uint16_t> waterCells;
+};
+
+constexpr uint16_t WadeUnreachable = std::numeric_limits<uint16_t>::max();
+// OutdoorMovementTuning: walkSpeed 384 times runForwardMultiplier 2.
+constexpr double WadeRunSpeed = 768.0;
+
+WadeField &wadeField()
+{
+    static WadeField field;
+    return field;
+}
+
+void buildWadeField(WadeField &field)
+{
+    field.built = true;
+    field.waterCells.clear();
+
+    if (field.pMapData == nullptr)
+    {
+        return;
+    }
+
+    const OutdoorMapData &map = *field.pMapData;
+    const int side = map.terrainSide;
+    const int half = map.terrainHalfSide();
+    const double tile = double(OutdoorMapData::TerrainTileSize);
+    std::vector<uint8_t> wet(size_t(side) * size_t(side), 0);
+
+    for (int cellY = 0; cellY < side; ++cellY)
+    {
+        for (int cellX = 0; cellX < side; ++cellX)
+        {
+            const double centreX = (double(cellX - half) + 0.5) * tile;
+            const double centreY = (double(half - cellY) - 0.5) * tile;
+
+            if (!isOutdoorTerrainWater(map, float(centreX), float(centreY)))
+            {
+                continue;
+            }
+
+            bool covered = false;
+
+            for (const OutdoorBModel &bmodel : map.bmodels)
+            {
+                if (centreX >= bmodel.minX && centreX <= bmodel.maxX && centreY >= bmodel.minY
+                    && centreY <= bmodel.maxY)
+                {
+                    covered = true;
+                    break;
+                }
+            }
+
+            wet[size_t(cellY) * size_t(side) + size_t(cellX)] = covered ? 0 : 1;
+        }
+    }
+
+    const int startX = std::clamp(int(std::floor(field.partyX / tile)) + half, 0, side - 1);
+    const int startY = std::clamp(half - 1 - int(std::floor(field.partyY / tile)), 0, side - 1);
+    field.waterCells.assign(size_t(side) * size_t(side), WadeUnreachable);
+    std::deque<std::pair<int, int>> open;
+    field.waterCells[size_t(startY) * size_t(side) + size_t(startX)] = 0;
+    open.emplace_back(startX, startY);
+
+    // 0-1 search: stepping onto dry land costs nothing, onto water one cell.
+    while (!open.empty())
+    {
+        const std::pair<int, int> cell = open.front();
+        open.pop_front();
+        const uint16_t cost = field.waterCells[size_t(cell.second) * size_t(side) + size_t(cell.first)];
+
+        for (int stepY = -1; stepY <= 1; ++stepY)
+        {
+            for (int stepX = -1; stepX <= 1; ++stepX)
+            {
+                const int nextX = cell.first + stepX;
+                const int nextY = cell.second + stepY;
+
+                if ((stepX == 0 && stepY == 0) || nextX < 0 || nextY < 0 || nextX >= side || nextY >= side
+                    || isOutdoorVoidCell(map, nextX, nextY))
+                {
+                    continue;
+                }
+
+                const size_t index = size_t(nextY) * size_t(side) + size_t(nextX);
+                const uint16_t nextCost = uint16_t(cost + wet[index]);
+
+                if (nextCost < field.waterCells[index])
+                {
+                    field.waterCells[index] = nextCost;
+
+                    if (wet[index] != 0)
+                    {
+                        open.emplace_back(nextX, nextY);
+                    }
+                    else
+                    {
+                        open.emplace_front(nextX, nextY);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The deep water to cross to reach a place, in world units; 0 when it can be walked to dry, nullopt indoors or off the
+// map.
+std::optional<int> waterToCross(double x, double y)
+{
+    WadeField &field = wadeField();
+
+    if (field.pMapData == nullptr)
+    {
+        return std::nullopt;
+    }
+
+    if (!field.built)
+    {
+        buildWadeField(field);
+    }
+
+    const OutdoorMapData &map = *field.pMapData;
+    const int side = map.terrainSide;
+    const int half = map.terrainHalfSide();
+    const double tile = double(OutdoorMapData::TerrainTileSize);
+    const int cellX = int(std::floor(x / tile)) + half;
+    const int cellY = half - 1 - int(std::floor(y / tile));
+
+    if (cellX < 0 || cellY < 0 || cellX >= side || cellY >= side)
+    {
+        return std::nullopt;
+    }
+
+    const uint16_t cells = field.waterCells[size_t(cellY) * size_t(side) + size_t(cellX)];
+    return cells == WadeUnreachable ? std::nullopt : std::optional<int>(int(cells) * OutdoorMapData::TerrainTileSize);
+}
+
 void addBearing(Json &json, const IGameplayWorldRuntime &worldRuntime, double x, double y)
 {
+    // Only when there is water in the way: how far the wade is, how long it takes at a run and what it costs.
+    if (const std::optional<int> water = waterToCross(x, y); water && *water > 0)
+    {
+        const double seconds = double(*water) / WadeRunSpeed;
+        json["water_to_cross"] = *water;
+        json["wade_seconds"] = std::round(seconds * 10.0) / 10.0;
+        json["wade_hp_percent"] = std::min(100L, std::lround(std::floor(seconds) * 10.0));
+    }
+
     const double dx = x - double(worldRuntime.partyX());
     const double dy = y - double(worldRuntime.partyY());
     const double distance = std::hypot(dx, dy);
@@ -3365,10 +3523,18 @@ nlohmann::json buildMcpGameState(
     const std::string &worldId,
     const std::set<std::string> &wantedKeys)
 {
+    WadeField &wade = wadeField();
+    wade.pMapData = pWorldRuntime != nullptr && pMap != nullptr && pMap->outdoorMapData
+        ? &*pMap->outdoorMapData : nullptr;
+    wade.built = false;
+
     if (pWorldRuntime == nullptr)
     {
         return {{"game_loaded", false}};
     }
+
+    wade.partyX = double(pWorldRuntime->partyX());
+    wade.partyY = double(pWorldRuntime->partyY());
 
     // The map's live party: the session's copy is brought up to date only at saves and map changes.
     const Party *pParty = pWorldRuntime->party();
