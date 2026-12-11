@@ -129,7 +129,7 @@ std::shared_ptr<const Json> referenceData()
             })},
         {"potions", Json::array({{{"potion", "Cure Wounds"}, {"mix", Json::array({"Red + Red"})}}})},
         {"enchantments", Json::array({{{"name", "of Might"}, {"type", "standard"}}})},
-        {"hirelings", Json::array({{{"profession", "Gate Master"}, {"weekly_cost", 2000}}})},
+        {"hirelings", Json::array({{{"profession", "Gate Master"}, {"hire_fee", 2000}}})},
         {"spell_texts", {{"fly", {{"description", "Lets the party fly."}}}}},
         {"map_scripts",
             Json::array({{{"map", "Goblinwatch"}, {"file", "6d01.blv"}, {"event", 12}, {"name", "Chest"},
@@ -615,10 +615,11 @@ TEST_CASE("Mcp find_trainers answers one skill, matched by any case, spacing or 
     CHECK(badMastery["result"]["isError"] == true);
 }
 
-TEST_CASE("Mcp find_trainers leaves out other continents and trainers not met unless asked")
+TEST_CASE("Mcp find_trainers leaves out other continents unless asked, and trainers not met when asked")
 {
     const McpGameHandlers handlers = freshStateHandlers();
-    const Json plain = Json::parse(resultText(respond(toolCall(1, "find_trainers", {{"skill", "Sword"}}), handlers)));
+    const Json plain = Json::parse(resultText(respond(
+        toolCall(1, "find_trainers", {{"skill", "Sword"}, {"met_only", true}}), handlers)));
     REQUIRE(plain["Expert"]["trainers"].size() == 1);
     CHECK(plain["Expert"]["trainers"][0]["name"] == "Ann");
     // Met trainers carry no flag; the others are counted.
@@ -631,7 +632,7 @@ TEST_CASE("Mcp find_trainers leaves out other continents and trainers not met un
     CHECK(plain["note"].get<std::string>().find("Ledger of Teachers") != std::string::npos);
 
     const Json everything = Json::parse(resultText(respond(
-        toolCall(2, "find_trainers", {{"skill", "Sword"}, {"all_continents", true}, {"include_unfound", true}}),
+        toolCall(2, "find_trainers", {{"skill", "Sword"}, {"all_continents", true}}),
         handlers)));
     REQUIRE(everything["Expert"]["trainers"].size() == 3);
     CHECK(everything["Expert"]["trainers"][1]["found"] == false);
@@ -729,7 +730,7 @@ TEST_CASE("Mcp lookup tools keep to the world being played unless asked")
 
     CHECK(Json::parse(resultText(respond(toolCall(81, "lookup_potion"), handlers)))[0]["potion"] == "Cure Wounds");
     CHECK(Json::parse(resultText(respond(toolCall(82, "lookup_hireling", {{"name", "gate"}}), handlers)))[0]
-              ["weekly_cost"] == 2000);
+              ["hire_fee"] == 2000);
     CHECK(Json::parse(resultText(respond(toolCall(83, "find_npc", {{"text", "town hall"}}), handlers)))[0]["name"]
         == "Janice");
     CHECK(Json::parse(resultText(respond(toolCall(91, "search_map_scripts", {{"name", "6d01"}, {"text", "code"}}),

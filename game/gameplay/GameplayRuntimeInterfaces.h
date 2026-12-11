@@ -241,6 +241,9 @@ struct GameplayRuntimeActorState
     bool hostileToParty = false;
     bool hasDetectedParty = false;
     bool combatTargetingParty = false;
+    // Its event group and its own NPC (0: none, so a friendly one may be a generated street NPC).
+    uint32_t group = 0;
+    int16_t npcId = 0;
     // The party member whose spell summoned the actor, -1 for none.
     int32_t summonerMemberIndex = -1;
     int currentHp = 0;

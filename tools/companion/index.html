@@ -22,6 +22,11 @@ body { font: 17px/1.4 system-ui, "Segoe UI", "Noto Sans", sans-serif; padding: 1
 .t-note.warn { border-left-color: var(--amber); }
 .t-note.danger { border-left-color: var(--red); background: #22171a; }
 .t-note.good { border-left-color: var(--green); }
+.t-hire p { margin: 4px 0; } .t-hire ul { margin: 4px 0; padding-left: 1.3em; } .t-hire li { margin: 3px 0; }
+.t-hire li.can b { color: var(--green); } .t-hire li.cannot b { color: var(--amber); } .t-hire .why { color: var(--dim); font-size: 0.9em; }
+.t-rest p { margin: 4px 0; } .t-rest ul { margin: 4px 0; padding-left: 1.3em; }
+.rest-verdict { font-weight: 700; font-size: 1.08em; } .rest-verdict.good { color: var(--green); }
+.rest-verdict.warn { color: var(--amber); } .rest-verdict.danger { color: var(--red); }
 .t-note p { margin: 0 0 6px; } .t-note p:last-child { margin-bottom: 0; }
 .t-note ul { margin: 4px 0; padding-left: 1.3em; }
 code { background: #232834; border-radius: 4px; padding: 0 4px; font-size: 0.92em; }
@@ -44,6 +49,7 @@ b, strong { color: #fff; }
 .t-steps ol { list-style: none; padding: 0; margin: 0; counter-reset: step; }
 .t-steps li { counter-increment: step; display: grid; grid-template-columns: 1.9em 1fr; gap: 2px 8px; padding: 5px 0;
     border-top: 1px solid var(--line); }
+.t-steps li { cursor: pointer; }
 .t-steps li:first-child { border-top: 0; }
 .t-steps li::before { content: counter(step); width: 1.7em; height: 1.7em; border-radius: 50%; background: #2a2f3b;
     color: var(--dim); display: grid; place-items: center; font-size: 0.85em; font-weight: 650; }
@@ -385,7 +391,7 @@ const panels = {
             const next = !done && !nextFound;
             if (next) { nextFound = true; }
             const way = step.at && !done ? ` <span class="way">${esc(onThisMap(step.at) ? where(step.at.x, step.at.y) : "in " + step.at.map)}</span>` : "";
-            return `<li class="${done ? "done" : next ? "next" : ""}"><span class="what">${rich(step.text).replace(/^<p>|<\/p>$/g, "")}${way}</span>
+            return `<li class="${done ? "done" : next ? "next" : ""}" data-step="${esc((board.id || "board") + ":" + (step.id || step.text))}" title="Click to tick or untick"><span class="what">${rich(step.text).replace(/^<p>|<\/p>$/g, "")}${way}</span>
                 ${step.at && !done && onThisMap(step.at) && step.guards !== false ? guardHtml(step.at.x, step.at.y) : ""}
                 ${step.detail ? `<span class="detail">${rich(step.detail)}</span>` : ""}</li>`;
         });
@@ -414,6 +420,79 @@ const panels = {
         return `<table><tr>${columns.map(c => `<th class="${c.num ? "num" : ""}">${esc(c.label)}</th>`).join("")}</tr>
             ${rows.map(row => `<tr>${columns.map(c => cell(c, row)).join("")}</tr>`).join("")}</table>
             ${total > rows.length ? `<div class="empty">${total - rows.length} more</div>` : ""}`;
+    },
+
+    // When and where to rest, worked out from the party and the map as they are.
+    rest(panel) {
+        const overview = data("get_overview"), actors = (data("get_map_actors") || {}).actors;
+        if (!overview) { return '<div class="empty">…</div>'; }
+        const hpLow = panel.hp_low ?? 0.5, spLow = panel.sp_low ?? 0.3, foodCost = panel.food ?? 2, blockRange = panel.block_range ?? 5120;
+        const reasons = [];
+        let urgent = false;
+        for (const m of overview.members || []) {
+            const [hp, hpMax] = String(m.hp || "0/0").split("/").map(Number), [sp, spMax] = String(m.sp || "0/0").split("/").map(Number);
+            const who = `${m.name} the ${m.class}`;
+            if (hpMax && hp / hpMax < hpLow) { reasons.push(`${who} is at ${hp}/${hpMax} health`); if (hp / hpMax < hpLow / 2) { urgent = true; } }
+            if (spMax >= 20 && sp / spMax < spLow) { reasons.push(`${who} has ${sp}/${spMax} spell points`); }
+            if (m.conditions && m.conditions.length) { reasons.push(`${who} is ${[].concat(m.conditions).join(", ").toLowerCase()}`); }
+        }
+        // A day without rest costs nothing; the second dawn (3:00) awake makes everyone Weak and eats a food.
+        const [hour, minute] = String((overview.date || {}).time || "0:0").split(":").map(Number);
+        const toDawn = ((3 - hour + 24) % 24 || 24) - (minute || 0) / 60;
+        const awake = overview.days_without_rest || 0;
+        if (awake >= 1) { reasons.push(`a day without rest: everyone turns Weak at 3:00, in ${toDawn.toFixed(0)} h`); if (toDawn < 5) { urgent = true; } }
+        const verdict = !reasons.length ? ["good", "No need to rest yet"] : urgent ? ["danger", "Rest now"] : ["warn", "Rest soon"];
+
+        // Where: the game refuses while a hostile monster stands within blockRange.
+        let place = "";
+        if (actors && overview.position) {
+            let nearest = null;
+            for (const actor of actors) {
+                if (!actor.hostile) { continue; }
+                const distance = Math.hypot(actor.x - overview.position.x, actor.y - overview.position.y);
+                if (!nearest || distance < nearest.distance) { nearest = { distance, actor }; }
+            }
+            if (!nearest || nearest.distance > blockRange) {
+                place = `<span style="color:var(--green)">You can rest right here</span>` + (nearest ? ` (nearest hostile ${Math.round(nearest.distance / 100) * 100} away)` : "");
+            } else {
+                place = `<span style="color:var(--amber)">Not here</span>: ${esc(nearest.actor.name)} ${esc(where(nearest.actor.x, nearest.actor.y))}. `
+                    + `Move ${Math.ceil((blockRange - nearest.distance) / 100) * 100 + 200} further away, until the ring is clear.`;
+            }
+        }
+        const food = overview.food ?? 0, rests = foodCost ? Math.floor(food / foodCost) : "∞";
+        const places = (panel.places || []).filter(onThisMap).map(spot =>
+            `<li><b>${esc(spot.label)}</b> <span class="way" style="color:var(--blue)">${esc(where(spot.x, spot.y))}</span>${spot.note ? " " + rich(spot.note).replace(/^<p>|<\/p>$/g, "") : ""}</li>`).join("");
+        return `<div class="rest-verdict ${verdict[0]}">${verdict[1]}</div>
+            ${reasons.length ? `<ul>${reasons.map(r => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
+            <p>${place}</p>
+            <p>A rest here costs <b>${foodCost}</b> food and 8 hours; you carry <b>${food}</b> (${rests} rests).${food < foodCost * 2 ? ' <span style="color:var(--amber)">Buy food.</span>' : ""}</p>
+            ${panel.text ? rich(panel.text) : ""}${places ? `<ul>${places}</ul>` : ""}`;
+    },
+
+    // Who to hire: the board's wanted professions, in order, against who is on this map and what the party can pay.
+    hire(panel) {
+        const overview = data("get_overview"), actors = (data("get_map_actors") || {}).actors, map = data("get_map");
+        if (!overview || !actors) { return '<div class="empty">…</div>'; }
+        const have = (overview.followers || []).map(f => f.profession), slots = panel.slots ?? 4, gold = overview.gold ?? 0;
+        const offers = [];
+        for (const actor of actors) { if (actor.hire_fee && actor.profession) { offers.push({ name: actor.person, profession: actor.profession, fee: actor.hire_fee, x: actor.x, y: actor.y }); } }
+        for (const house of (map || {}).houses || []) {
+            for (const person of house.people || []) { if (person.hire_fee) { offers.push({ name: person.name, profession: person.profession, fee: person.hire_fee, x: house.x, y: house.y, fixed: true }); } }
+        }
+        const lines = [], missing = [];
+        for (const wish of panel.want || []) {
+            if (have.includes(wish.profession)) { continue; }
+            const found = offers.filter(o => o.profession === wish.profession).sort((a, b) =>
+                Math.hypot(a.x - overview.position.x, a.y - overview.position.y) - Math.hypot(b.x - overview.position.x, b.y - overview.position.y))[0];
+            if (!found) { missing.push(wish.profession); continue; }
+            const can = gold - (panel.keep_gold || 0) >= found.fee;
+            lines.push(`<li class="${can ? "can" : "cannot"}"><b>${can ? "Hire now" : "When you have " + found.fee}</b>: ${esc(found.name)} the ${esc(found.profession)}, ${found.fee} gold and ${found.fee / 100}% of loot
+                <span class="way" style="color:var(--blue)">${esc(where(found.x, found.y))}</span>${found.fixed ? " (lives there)" : ""}${wish.why ? `<br><span class="why">${esc(wish.why)}</span>` : ""}</li>`);
+        }
+        const full = have.length >= slots;
+        return `<p>Followers: <b>${have.length}/${slots}</b>${have.length ? " (" + esc(have.join(", ")) + ")" : ""}${full ? ' <span style="color:var(--amber)">Full: dismiss one first.</span>' : ""}</p>
+            ${lines.length ? `<ul>${lines.slice(0, panel.limit || 4).join("")}</ul>` : '<p class="why">None of the ones you want are on this map.</p>'}
+            ${missing.length ? `<p class="why">Watching for: ${esc(missing.join(", "))}</p>` : ""}${panel.text ? rich(panel.text) : ""}`;
     },
 
     tiles(panel) {
@@ -609,6 +688,32 @@ function drawMap(panel, canvas) {
             g.fillStyle = inside ? "#ffb45414" : "#ffffff0a"; g.fill();
         }
     }
+    if (layers.has("steps") && panel.arrow !== false) {
+        // The way to the first step still open that has a place on this map: a dashed line and an arrowhead.
+        let target = null;
+        for (const other of board.panels || []) {
+            if (other.type !== "steps" || target) { continue; }
+            (other.items || []).forEach((step, index) => {
+                if (!target && step.at && step.at.x !== undefined && onThisMap(step.at) && !stepDone(step, index)) { target = step.at; }
+            });
+        }
+        if (target) {
+            const fromX = sx(party.x), fromY = sy(party.y), toX = sx(target.x), toY = sy(target.y);
+            const length = Math.hypot(toX - fromX, toY - fromY);
+            if (length > 40) {
+                const ux = (toX - fromX) / length, uy = (toY - fromY) / length;
+                const endX = toX - ux * 14, endY = toY - uy * 14;
+                g.beginPath(); g.moveTo(fromX + ux * 18, fromY + uy * 18); g.lineTo(endX, endY);
+                g.setLineDash([9, 6]); g.strokeStyle = "#0a0c10"; g.lineWidth = 4.5; g.stroke();
+                g.strokeStyle = "#ffd24a"; g.lineWidth = 2.5; g.stroke(); g.setLineDash([]);
+                // The arrowhead sits near the party, so it shows which way to go even when the step is off the map's edge.
+                const headX = fromX + ux * 46, headY = fromY + uy * 46;
+                g.save(); g.translate(headX, headY); g.rotate(Math.atan2(uy, ux));
+                g.beginPath(); g.moveTo(12, 0); g.lineTo(-7, 8); g.lineTo(-7, -8); g.closePath();
+                g.fillStyle = "#ffd24a"; g.fill(); g.strokeStyle = "#0a0c10"; g.lineWidth = 1.5; g.stroke(); g.restore();
+            }
+        }
+    }
     // The party: an arrow along its heading.
     const px = sx(party.x), py = sy(party.y), angle = -party.heading * Math.PI / 180;
     g.save(); g.translate(px, py); g.rotate(angle);
@@ -671,6 +776,15 @@ function render() {
     }
 }
 
+// A click on a step ticks it by hand, or unticks one that was ticked (a met done_when ticks it again).
+document.addEventListener("click", event => {
+    const item = event.target.closest && event.target.closest("li[data-step]");
+    if (!item || event.target.closest("a")) { return; }
+    const id = item.dataset.step;
+    if (sticky[id]) { delete sticky[id]; } else { sticky[id] = 1; }
+    localStorage.setItem("companion-done", JSON.stringify(sticky));
+    render();
+});
 window.addEventListener("resize", render);
 data("get_overview");
 loadBoard();

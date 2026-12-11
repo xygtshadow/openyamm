@@ -1900,7 +1900,9 @@ Json hirelingsJson(const ReferenceContext &context)
 
         if (entry.weeklyCost > 0)
         {
-            json["weekly_cost"] = entry.weeklyCost;
+            // Paid once on hiring; from then on the hireling keeps a hundredth of it as a percentage of looted gold.
+            json["hire_fee"] = entry.weeklyCost;
+            json["gold_share_percent"] = entry.weeklyCost / 100u;
         }
 
         for (uint32_t textId : {entry.descriptionTextId, entry.joinTextId})
@@ -1909,8 +1911,20 @@ Json hirelingsJson(const ReferenceContext &context)
 
             if (text && !trimmedCopy(*text).empty())
             {
-                json[textId == entry.descriptionTextId ? "does" : "says"] =
-                    shortened(trimmedCopy(Engine::localizeKnown(*text)), MaxMessageLength);
+                // The table's codes the hire dialog fills in: %01 the person's name, %17 their share of gold found.
+                std::string line = trimmedCopy(Engine::localizeKnown(*text));
+
+                for (const auto &[code, value] : std::initializer_list<std::pair<std::string, std::string>>{
+                         {"%01", "The " + Engine::localize(entry.profession)},
+                         {"%17", std::to_string(entry.weeklyCost / 100u)}})
+                {
+                    for (size_t at = line.find(code); at != std::string::npos; at = line.find(code, at + value.size()))
+                    {
+                        line.replace(at, code.size(), value);
+                    }
+                }
+
+                json[textId == entry.descriptionTextId ? "does" : "says"] = shortened(line, MaxMessageLength);
             }
         }
 

@@ -13,6 +13,7 @@
 #include "game/gameplay/AwardRuntime.h"
 #include "game/gameplay/GameMechanics.h"
 #include "game/gameplay/GameplayRuntimeInterfaces.h"
+#include "game/gameplay/GenericActorDialog.h"
 #include "game/gameplay/HouseInteraction.h"
 #include "game/gameplay/InteractiveDecorationRules.h"
 #include "game/gameplay/HouseServiceRuntime.h"
@@ -644,7 +645,7 @@ Json overviewJson(
                 json["profession"] = Engine::localize(pProfession->profession);
             }
 
-            json["weekly_cost"] = follower.weeklyCost;
+            json["gold_share_percent"] = follower.weeklyCost / 100u;
             followers.push_back(std::move(json));
         }
     }
@@ -1404,6 +1405,20 @@ Json houseJson(
             if (!topics.empty())
             {
                 person["topics"] = std::move(topics);
+            }
+
+            // A resident with a profession; one who joins (their own flag, or the profession's when they have no
+            // topics, as the hire offer decides) has the fee.
+            if (const MergedNpcProfessionEntry *pProfession =
+                    session.data().mergedNpcProfessionTable().get(pNpc->professionId);
+                pProfession != nullptr && !pProfession->profession.empty())
+            {
+                person["profession"] = Engine::localize(pProfession->profession);
+
+                if ((pNpc->joins || (pNpc->topicIds.empty() && pProfession->joins)) && pProfession->weeklyCost > 0)
+                {
+                    person["hire_fee"] = pProfession->weeklyCost;
+                }
             }
 
             people.push_back(std::move(person));
@@ -3146,6 +3161,37 @@ Json mapActorsJson(const GameSession &session, const IGameplayWorldRuntime &worl
         if (pStats != nullptr)
         {
             json["level"] = pStats->level;
+        }
+
+        if (!actor.hostileToParty && actor.npcId <= 0 && session.streetNpcs() && pEventState != nullptr)
+        {
+            // A street NPC: the person the party would meet on talking to this actor, and what hiring them costs.
+            GameplayActorInspectState inspect = {};
+            worldRuntime.actorInspectState(actorIndex, 0, inspect);
+            const GameDataRepository &data = session.data();
+            const std::optional<GenericActorDialogResolution> person = resolveGenericActorDialog(
+                session.currentMapFileName(), inspect.displayName, actor.group, *pEventState, data.npcDialogTable(),
+                &data.mergedMonsterPortraitTable(), currentMapEntry(session), &data.mergedNewsAreaTopicTable(),
+                &data.mergedNewsContinentTopicTable(), &data.mergedNpcNameTable(), &data.mergedNpcProfessionTable(),
+                &data.mergedBolsterMapTable(), &data.mergedBolsterMonsterTable(),
+                actor.monsterId > 0 ? uint32_t(actor.monsterId) : 0, actorIndex);
+
+            if (person && person->generatedNpc && !person->generatedName.empty())
+            {
+                json["person"] = person->generatedName;
+                const MergedNpcProfessionEntry *pProfession =
+                    data.mergedNpcProfessionTable().get(person->generatedProfessionId);
+
+                if (pProfession != nullptr && !pProfession->profession.empty())
+                {
+                    json["profession"] = Engine::localize(pProfession->profession);
+
+                    if (pProfession->weeklyCost > 0)
+                    {
+                        json["hire_fee"] = pProfession->weeklyCost;
+                    }
+                }
+            }
         }
 
         if (actor.hostileToParty)

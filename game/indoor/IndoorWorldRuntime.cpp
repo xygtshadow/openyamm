@@ -16985,6 +16985,8 @@ bool IndoorWorldRuntime::actorRuntimeState(size_t actorIndex, GameplayRuntimeAct
         ? pAiState->motionState == ActorAiMotionState::Dead
         : actor.hp <= 0;
     state.isInvisible = isInvisible;
+    state.group = actor.group;
+    state.npcId = actor.npcId;
     if (pAiState != nullptr)
     {
         // A live actor's AI state (or an active spell effect's override) holds its attitude.

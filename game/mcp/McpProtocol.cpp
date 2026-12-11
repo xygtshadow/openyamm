@@ -216,7 +216,8 @@ constexpr std::array<ToolDefinition, 31> Tools = {{
         "The map the party is on, with directions from the party (dir is a compass direction, dist map units; an "
         "outdoor map is 65536 across): houses (shops, guilds, temples, taverns, training halls, stables and boats "
         "with their routes, days and fare; opening hours; the people inside to talk to besides the owner, each with "
-        "the topics their talk offers, such as a quest or a guild's membership), "
+        "the topics their talk offers, such as a quest or a guild's membership, and their profession with hire_fee "
+        "when they will join as a follower), "
         "entrances and exits (dungeons, castles, ways out), sites (fountains, wells, obelisks, shrines; their effect "
         "once the journal knows it), where each edge of an outdoor map leads, and the monsters the map is known for. "
         "Nearest first.",
@@ -276,9 +277,9 @@ constexpr std::array<ToolDefinition, 31> Tools = {{
         "on the party's continent that sell the skill, and for Expert, Master and Grandmaster each trainer with the "
         "house, map, continent, price and nearness (this map, next map, one coach or boat ride), plus skill_level, the "
         "skill level the lesson needs. party gives each member's level, mastery, the highest mastery their class "
-        "allows now and after a promotion, and what their next mastery needs. Trainers the party has not met are left "
-        "out and counted, as the journal hides them, unless include_unfound is true; only the party's continent is "
-        "listed unless all_continents is true.",
+        "allows now and after a promotion, and what their next mastery needs. A trainer the party has not met has "
+        "found false (the journal hides those; met_only true leaves them out and counts them); only the party's "
+        "continent is listed unless all_continents is true.",
         ToolKind::State,
         "trainers",
         R"({
@@ -297,9 +298,9 @@ constexpr std::array<ToolDefinition, 31> Tools = {{
                     "type":"boolean",
                     "description":"Also list the trainers of the other continents."
                 },
-                "include_unfound":{
+                "met_only":{
                     "type":"boolean",
-                    "description":"Also list trainers the party has not met (a spoiler: only when the player asks)."
+                    "description":"Leave out the trainers the party has not met, as the journal does."
                 }
             },
             "required":["skill"],
@@ -346,7 +347,9 @@ constexpr std::array<ToolDefinition, 31> Tools = {{
         "For a client that draws the party's map: where the party stands and faces (heading in degrees counted "
         "counter-clockwise from east) and every living monster and person of the map with x, y, z, name, level, hp, "
         "whether it is hostile and whether it has seen the party. A hostile one has notice_range: how near the party "
-        "may come before it notices (wider once it has). Long on a town map: get_map_monsters sums it up.",
+        "may come before it notices (wider once it has). A peaceful one the party can talk to as a street NPC has "
+        "person (their name) and profession, with hire_fee when they can be hired (lookup_hireling says what the "
+        "profession does). Long on a town map: get_map_monsters sums it up.",
         ToolKind::State,
         "map_actors",
         NoArgumentsSchema,
@@ -482,7 +485,8 @@ constexpr std::array<ToolDefinition, 31> Tools = {{
     {
         "lookup_hireling",
         "The professions of people the party can hire (Merchant, Gate Master, Wind Master...): what each does and "
-        "its weekly cost. Without arguments: all of them.",
+        "hire_fee, the gold paid once on hiring, with gold_share_percent, the share they keep from then on of gold "
+        "the party loots (corpses, chests, the ground; not quest pay or sales). Without arguments: all of them. Who is for hire on the party's map: get_map_actors.",
         ToolKind::Reference,
         "hirelings",
         LookupSchema,
@@ -770,7 +774,8 @@ Json trainersAnswer(const Json &trainers, const Json &arguments, std::string &er
     const Json &skill = skills[matches.front()];
     const std::string continent = trainers.value("continent", std::string());
     const bool allContinents = boolArgument(arguments, "all_continents");
-    const bool includeUnfound = boolArgument(arguments, "include_unfound");
+    // Every trainer unless the caller wants the journal's view (user, 2026-12-11: the tools hide nothing).
+    const bool includeUnfound = !boolArgument(arguments, "met_only");
     Json answer = {{"skill", matches.front()}};
 
     if (!continent.empty())

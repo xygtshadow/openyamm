@@ -18073,6 +18073,8 @@ bool OutdoorWorldRuntime::actorRuntimeState(size_t actorIndex, GameplayRuntimeAc
     state.isInvisible = pActor->isInvisible;
     state.hostileToParty = pActor->hostileToParty;
     state.hasDetectedParty = pActor->hasDetectedParty;
+    state.group = pActor->group;
+    state.npcId = pActor->npcId;
     state.combatTargetingParty = pActor->hostileToParty
         && pActor->hasDetectedParty
         && (pActor->aiState == ActorAiState::Pursuing || pActor->aiState == ActorAiState::Attacking);
