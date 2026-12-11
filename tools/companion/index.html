@@ -342,6 +342,66 @@ function stepDone(step, index) {
 
 // ---------- panels
 
+// What in the party's packs is worth putting on, and on whom: per member name, a list of {item, owner, why}.
+// An item goes to whoever gains most from it, among those with the skill it needs; each slot gets its best item only.
+// Enchanted gear already worn (a name with " of ") is never offered for replacement: its worth is not in the numbers.
+function equipAdvice() {
+    const bags = (data("get_inventory") || {}).members || [], sheets = data("get_party") || [];
+    const SLOT = { Armor: "armor", Helm: "helm", Gauntlets: "gauntlets", Cloak: "cloak", Boots: "boots", Belt: "belt",
+        Shield: "off_hand", Weapon: "main_hand", Weapon2: "main_hand", Weapon1or2: "main_hand", Missile: "ranged",
+        Ring: "ring", Amulet: "amulet" };
+    const average = dice => {
+        const m = /^(\d+)d(\d+)([+-]\d+)?$/.exec(dice || "");
+        return m ? Number(m[1]) * (Number(m[2]) + 1) / 2 + Number(m[3] || 0) : 0;
+    };
+    const plain = item => !/ of /.test(item.name || "");
+    const best = {};
+    for (const owner of bags) {
+        for (const item of owner.backpack || []) {
+            const slot = SLOT[item.kind];
+            if (!slot || item.broken) { continue; }
+            let pick = null;
+            for (const bag of bags) {
+                const sheet = sheets.find(other => other.name === bag.name) || {}, worn = bag.equipped || {};
+                const skills = Object.keys(sheet.skills || {});
+                if (item.skill && item.skill !== "Misc" && !skills.some(name => name.startsWith(item.skill))) { continue; }
+                let gain = 0, why = "";
+                if (slot === "ring") {
+                    const rings = Object.keys(worn).filter(key => key.startsWith("ring_")).length;
+                    if (rings < 6) { gain = 0.5; why = "a ring slot is free"; }
+                } else if (slot === "main_hand" || slot === "ranged") {
+                    const now = worn[slot];
+                    if (item.kind === "Weapon2" && worn.off_hand) { continue; }
+                    if (now && !plain(now)) { continue; }
+                    gain = average(item.damage) - average(now && now.damage);
+                    why = now ? `${item.damage} against ${now.damage}` : `${item.damage}, nothing there now`;
+                } else {
+                    const now = worn[slot];
+                    if (slot === "off_hand" && ((worn.main_hand || {}).kind === "Weapon2" || (now && now.kind !== "Shield"))) { continue; }
+                    if (now && !plain(now)) { continue; }
+                    if (item.armor !== undefined) {
+                        gain = item.armor - ((now && now.armor) || 0);
+                        why = now ? `armour ${item.armor} against ${now.armor || 0}` : `armour +${item.armor}`;
+                    } else if (!now) { gain = 0.5; why = "the slot is empty"; }
+                }
+                // Equal gain: armour goes to whoever has the least of it, anything else stays with its carrier.
+                const need = item.armor !== undefined ? -(sheet.armor_class || 0) : (bag.name === owner.name ? 1 : 0);
+                if (gain > 0 && (!pick || gain > pick.gain || (gain === pick.gain && need > pick.need))) {
+                    pick = { member: bag.name, gain, why, need };
+                }
+            }
+            if (!pick) { continue; }
+            const key = pick.member + "|" + (slot === "ring" ? "ring" + item.item_id : slot);
+            if (!best[key] || pick.gain > best[key].gain) {
+                best[key] = { member: pick.member, gain: pick.gain, item: item.name, owner: owner.name, why: pick.why };
+            }
+        }
+    }
+    const advice = {};
+    for (const entry of Object.values(best)) { (advice[entry.member] = advice[entry.member] || []).push(entry); }
+    return advice;
+}
+
 const panels = {
     status(panel) {
         const o = data("get_overview");
@@ -366,6 +426,7 @@ const panels = {
     party() {
         const o = data("get_overview"), sheets = data("get_party") || [];
         if (!o || !o.members) { return '<div class="empty">No party yet.</div>'; }
+        const advice = equipAdvice();
         return '<div class="party">' + o.members.map((m, i) => {
             const [hp, hpMax] = ratio(m.hp), [sp, spMax] = ratio(m.sp);
             const part = hpMax ? hp / hpMax : 0;
@@ -378,6 +439,10 @@ const panels = {
             for (const item of Object.values(bags.equipped || {})) { if (item.broken) { tags.push(`<span class="tag bad">broken: ${esc(item.name)}</span>`); } }
             const brokenInPack = (bags.backpack || []).filter(item => item.broken).length;
             if (brokenInPack) { tags.push(`<span class="tag">${brokenInPack} broken in pack</span>`); }
+            for (const tip of advice[m.name] || []) {
+                const from = tip.owner === m.name ? "" : ` from ${tip.owner}'s pack`;
+                tags.push(`<span class="tag good" title="${esc(tip.why)}">equip: ${esc(tip.item)}${esc(from)}</span>`);
+            }
             if (m.skill_points) { tags.push(`<span class="tag gold">${m.skill_points} skill pts</span>`); }
             if (sheet.next_level_at && sheet.experience >= sheet.next_level_at) { tags.push('<span class="tag good">can train</span>'); }
             const xp = sheet.next_level_at ? `<div class="nums"><span>xp ${show(sheet.experience)}</span><span>next ${show(sheet.next_level_at)}</span></div>` : "";
