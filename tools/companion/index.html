@@ -394,7 +394,8 @@ function equipAdvice() {
                 // Equal gain: armour goes to whoever has the least of it, anything else stays with its carrier.
                 const need = item.armor !== undefined ? -(sheet.armor_class || 0) : (bag.name === owner.name ? 1 : 0);
                 const better = !pick || (!learn && pick.learn) || (!learn === !pick.learn && (gain > pick.gain || (gain === pick.gain && need > pick.need)));
-                if (learn && !(item.armor !== undefined && gain >= 5)) { continue; }
+                // Plate is left out: until Expert it adds 30 to every attack's recovery, a third slower with bow or mace.
+                if (learn && (item.skill === "Plate" || !(item.armor !== undefined && gain >= 5))) { continue; }
                 if (gain > 0 && better) { pick = { member: bag.name, gain, why, need, learn }; }
             }
             if (!pick) { continue; }
