@@ -177,7 +177,8 @@ constexpr std::array<ToolDefinition, 31> Tools = {{
         "What the party carries: each member's equipped items by slot and backpack items, and the shared pouches "
         "(quest items, crafting, alchemy, loot). Items are named as the game shows them, so an unidentified item "
         "shows its unidentified name; an identified one also has its skill, its damage dice or armour, and its "
-        "value in gold before any shop's price.",
+        "value in gold before any shop's price. sells_for: the most a shop on the party's map pays for the item and "
+        "which shop, with Merchant skill and reputation counted (what shops charge: get_shops).",
         ToolKind::State,
         "inventory",
         MemberArgumentSchema,

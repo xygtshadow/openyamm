@@ -946,8 +946,59 @@ Json memberSheetJson(const GameSession &session, const Party &party, const Chara
     return json;
 }
 
-Json inventoryJson(const Party &party)
+// What the shops of the party's map pay for an item: the best offer and the house that makes it (every shop that
+// buys at all buys anything with a value; they differ in their price multiplier and resale cap).
+void addSellOffer(
+    Json &json, const GameSession &session, const Party &party, const IGameplayWorldRuntime &worldRuntime,
+    const InventoryItem &item)
 {
+    const MapStatsEntry *pEntry = currentMapEntry(session);
+    const ItemTable *pItemTable = party.itemTable();
+    const StandardItemEnchantTable *pStandardEnchants = party.standardItemEnchantTable();
+    const SpecialItemEnchantTable *pSpecialEnchants = party.specialItemEnchantTable();
+
+    if (pEntry == nullptr || pItemTable == nullptr || pStandardEnchants == nullptr || pSpecialEnchants == nullptr
+        || item.objectDescriptionId == 0)
+    {
+        return;
+    }
+
+    const int effectiveReputation =
+        effectivePartyReputation(worldRuntime.currentLocationReputation(), worldRuntime.eventRuntimeState());
+    int bestPrice = 0;
+    const HouseEntry *pBestHouse = nullptr;
+
+    for (const auto &[houseId, house] : session.data().houseTable().entries())
+    {
+        if (house.mapId != uint32_t(pEntry->id) || !HouseServiceRuntime::canSellItemToHouse(*pItemTable, house, item))
+        {
+            continue;
+        }
+
+        const int price = HouseServiceRuntime::sellPrice(
+            party, *pItemTable, *pStandardEnchants, *pSpecialEnchants, house, item, effectiveReputation);
+
+        if (price > bestPrice)
+        {
+            bestPrice = price;
+            pBestHouse = &house;
+        }
+    }
+
+    if (pBestHouse != nullptr)
+    {
+        json["sells_for"] = {{"gold", bestPrice}, {"at", Engine::localize(pBestHouse->name)}};
+    }
+}
+
+Json inventoryJson(const GameSession &session, const Party &party, const IGameplayWorldRuntime &worldRuntime)
+{
+    const auto carriedItemJson = [&](const InventoryItem &item)
+    {
+        Json json = itemJson(party, item);
+        addSellOffer(json, session, party, worldRuntime, item);
+        return json;
+    };
     Json members = Json::array();
     const std::vector<Character> &partyMembers = party.members();
 
@@ -962,7 +1013,7 @@ Json inventoryJson(const Party &party)
             {
                 if (item->objectDescriptionId != 0)
                 {
-                    equipped[slotName] = itemJson(party, *item);
+                    equipped[slotName] = carriedItemJson(*item);
                 }
             }
         }
@@ -971,7 +1022,7 @@ Json inventoryJson(const Party &party)
 
         for (const InventoryItem &item : member.inventory)
         {
-            backpack.push_back(itemJson(party, item));
+            backpack.push_back(carriedItemJson(item));
         }
 
         Json memberJson = {
@@ -998,7 +1049,7 @@ Json inventoryJson(const Party &party)
 
         for (const InventoryItem &item : party.pouchItems(pouch))
         {
-            items.push_back(itemJson(party, item));
+            items.push_back(carriedItemJson(item));
         }
 
         if (!items.empty())
@@ -3307,7 +3358,7 @@ nlohmann::json buildMcpGameState(
         {"game_loaded", true},
         {"overview", overviewJson(session, party, *pWorldRuntime, worldId)},
         {"party", std::move(sheets)},
-        {"inventory", inventoryJson(party)},
+        {"inventory", inventoryJson(session, party, *pWorldRuntime)},
         {"quests", questsJson(session, party)},
         {"notes", notesJson(session, party)},
         {"map", currentMapJson(session, party, *pWorldRuntime, pMap)},
