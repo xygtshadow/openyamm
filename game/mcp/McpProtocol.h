@@ -66,6 +66,8 @@ struct McpScreenshotRequest
     int maxSide = 0;
     // PNG (lossless, several times larger) instead of JPEG.
     bool png = false;
+    // get_map_picture: the painted map of the party's map instead of the frame.
+    bool mapPicture = false;
 };
 
 // The game's side of the tools. Every handler is called on the server's thread and blocks until the game answered; an

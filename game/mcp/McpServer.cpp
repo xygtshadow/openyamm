@@ -69,6 +69,12 @@ bool originAllowed(const httplib::Request &request)
     return false;
 }
 
+// A command answered with a picture the waiting call encodes.
+bool isPicture(McpCommand::Kind kind)
+{
+    return kind == McpCommand::Kind::Screenshot || kind == McpCommand::Kind::MapPicture;
+}
+
 struct SurfaceDeleter
 {
     void operator()(SDL_Surface *pSurface) const
@@ -333,6 +339,7 @@ struct McpServer::Impl
     int port = 0;
     bool running = false;
     bool controlAllowed = false;
+    std::string pagesFolder;
 
     mutable std::mutex mutex;
     std::condition_variable published;
@@ -419,7 +426,7 @@ struct McpServer::Impl
             return stopping ? closingResult() : McpCommandResult{McpCommandStatus::NotDrawing, {}, {}};
         }
 
-        commandChanged.wait_for(lock, kind == McpCommand::Kind::Screenshot ? ScreenshotTimeout : ConsoleCommandTimeout,
+        commandChanged.wait_for(lock, isPicture(kind) ? ScreenshotTimeout : ConsoleCommandTimeout,
             [this, &pPending]()
             {
                 return stopping || pPending->done;
@@ -434,7 +441,7 @@ struct McpServer::Impl
             }
 
             // The frames stopped while the capture was on its way.
-            if (kind == McpCommand::Kind::Screenshot)
+            if (isPicture(kind))
             {
                 return {McpCommandStatus::NotDrawing, {}, {}};
             }
@@ -446,7 +453,7 @@ struct McpServer::Impl
                 {}};
         }
 
-        if (kind != McpCommand::Kind::Screenshot || pPending->result.status != McpCommandStatus::Done)
+        if (!isPicture(kind) || pPending->result.status != McpCommandStatus::Done || pPending->bgraPixels.empty())
         {
             return std::move(pPending->result);
         }
@@ -478,6 +485,11 @@ McpServer::~McpServer()
 void McpServer::setControlAllowed(bool allowed)
 {
     m_pImpl->controlAllowed = allowed;
+}
+
+void McpServer::setPagesFolder(std::string folder)
+{
+    m_pImpl->pagesFolder = std::move(folder);
 }
 
 bool McpServer::controlAllowed() const
@@ -517,7 +529,7 @@ bool McpServer::start(int port, std::string &error)
     handlers.takeScreenshot = [pImpl](const McpScreenshotRequest &request)
     {
         McpCommand command;
-        command.kind = McpCommand::Kind::Screenshot;
+        command.kind = request.mapPicture ? McpCommand::Kind::MapPicture : McpCommand::Kind::Screenshot;
         command.maxImageSide = request.maxSide;
         command.pngImage = request.png;
         return pImpl->runCommand(std::move(command));
@@ -566,6 +578,19 @@ bool McpServer::start(int port, std::string &error)
     };
     server.Get(EndpointPath, methodNotAllowed);
     server.Delete(EndpointPath, methodNotAllowed);
+
+    // A folder of pages that read the game through this server (tools/companion): they come from this origin, so
+    // the POSTs above accept them. Read from the disk on every request, so that an edited page shows on reload.
+    if (!pImpl->pagesFolder.empty())
+    {
+        if (!server.set_mount_point("/", pImpl->pagesFolder))
+        {
+            error = "the pages folder " + pImpl->pagesFolder + " does not exist";
+            return false;
+        }
+
+        server.set_default_headers({{"Cache-Control", "no-store"}});
+    }
 
     if (!server.bind_to_port("127.0.0.1", port))
     {

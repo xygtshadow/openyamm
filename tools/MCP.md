@@ -63,6 +63,9 @@ Most answers are compact JSON with empty and default fields left out; arguments 
 | `find_trainers` | `skill` (required), `mastery`, `all_continents`, `include_unfound` | Shops that sell the skill and the Expert/Master/Grandmaster trainers with map, price, nearness and the skill level needed, plus how far each member is. Trainers you have not met stay hidden, as in the journal, unless `include_unfound`. |
 | `get_map_monsters` | none | What is alive on the map. `kinds`: by kind, nearest first: how many, how many hostile, where the nearest is, and the kind's numbers (level, hp, ac, attacks, spells, what its blows inflict, resistances, loot). `hostile_camps`: the hostile monsters that stand together, nearest first: where, what is in each, its highest level and its experience. Also the experience of everything hostile and the map's respawn days. |
 | `get_map_loot` | none | Every chest of the map with where it is, whether it is trapped or opened, and what it holds or will hold (random items rolled as the game will roll them), the items on the ground, and `traps`: whether the party's best Disarm Traps opens the map's trapped chests safely (certain, not rolled) and, if not, a trap's damage, kind and each member's chance to avoid it. |
+| `get_map_layout` | none | For drawing the map: the world bounds the painted map lies over, and on an indoor map every wall line of the automap (x1, y1, x2, y2, z, seen). |
+| `get_map_actors` | none | For drawing the map: where the party stands and faces, and every living monster and person with x, y, z, name, level, hp, hostile. |
+| `get_map_picture` | `max_size` (default 1024), `png` | The painted map of the party's map as a JPEG; an indoor map drawn from lines has none. |
 | `get_map_events` | `text` | The map's scripted things besides house doors (levers, wells, fountains, teleporters, traps, chests) with where each is, what it says and its script as written. |
 | `lookup_monster` | `name`, `text`, `all_worlds`, `limit` | Monsters of the game's tables with their numbers and the outdoor maps they roam. |
 | `lookup_item` | same | Items: kind, skill, dice or armour, value, rarity, description, and where one is found (`found`: the chest it is placed in, the script or person that hands it out). |
@@ -95,6 +98,13 @@ name, `text` takes words that must all appear anywhere in the entry, and both ke
 `all_worlds` is set. Up to `limit` matches (12) come back in full, more as names only. What a script does is read
 from its text without running it and without following its branches: an event that pays only when the party has an
 item lists both the item (`needs`) and the pay (`gives`), and the `script` field shows the conditions.
+
+## A page beside the game
+
+`OPENYAMM_MCP_PAGES=<folder>` makes the server also serve that folder's files at `/`, so that a page in a browser can
+read the game through the same port (the server answers a browser only from this machine's own origin).
+`tools/companion` is such a page: a board an assistant composes, with a live map (`tools/companion/README.md`). The
+map tools give every place's `x` and `y` beside its direction and distance for it.
 
 ## Control
 

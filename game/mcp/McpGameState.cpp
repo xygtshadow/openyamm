@@ -41,6 +41,7 @@
 #include "game/tables/SpellTable.h"
 #include "game/ui/CalendarText.h"
 #include "game/ui/GameplayBuffHud.h"
+#include "game/ui/GameplayOverlayTypes.h"
 
 #include <nlohmann/json.hpp>
 
@@ -196,6 +197,9 @@ void addBearing(Json &json, const IGameplayWorldRuntime &worldRuntime, double x,
     const double dx = x - double(worldRuntime.partyX());
     const double dy = y - double(worldRuntime.partyY());
     const double distance = std::hypot(dx, dy);
+    // The place itself, for a client that draws the map (get_map_layout gives the frame).
+    json["x"] = std::lround(x);
+    json["y"] = std::lround(y);
 
     if (distance < HereDistance)
     {
@@ -2926,6 +2930,118 @@ Json mapEventsJson(const GameSession &session, const IGameplayWorldRuntime &worl
     return list;
 }
 
+// The frame a client draws the party's map in: the painted map's world bounds, or the walls of an indoor map.
+Json mapLayoutJson(const GameSession &session, const IGameplayWorldRuntime &worldRuntime, const MapAssetInfo *pMap)
+{
+    Json layout = {
+        {"map", session.currentMapFileName()},
+        {"indoor", worldRuntime.isIndoorMap()},
+    };
+    GameplayMinimapState minimap = {};
+
+    if (worldRuntime.tryGetGameplayMinimapState(minimap) && !minimap.vectorBackground && !minimap.textureName.empty())
+    {
+        // get_map_picture gives the image these bounds lie over. u runs with x and v with y unless flipped.
+        layout["picture"] = {
+            {"min_x", std::lround(minimap.worldMinX)},
+            {"max_x", std::lround(minimap.worldMaxX)},
+            {"min_y", std::lround(minimap.worldMinY)},
+            {"max_y", std::lround(minimap.worldMaxY)},
+            {"flip_x", minimap.flipU},
+            {"flip_y", minimap.flipV},
+        };
+    }
+
+    if (!isLoadedMap(session, pMap) || !pMap->indoorMapData)
+    {
+        return layout;
+    }
+
+    // The automap's lines, all of them: seen says which the party has mapped.
+    const IndoorMapData &indoor = *pMap->indoorMapData;
+    const MapDeltaData *pDelta = worldRuntime.mapDeltaData();
+    Json lines = Json::array();
+
+    for (size_t outlineIndex = 0; outlineIndex < indoor.outlines.size(); ++outlineIndex)
+    {
+        const IndoorOutline &outline = indoor.outlines[outlineIndex];
+
+        if (outline.vertex1Id >= indoor.vertices.size() || outline.vertex2Id >= indoor.vertices.size())
+        {
+            continue;
+        }
+
+        const size_t byteIndex = outlineIndex / 8;
+        const bool seen = pDelta != nullptr && byteIndex < pDelta->visibleOutlines.size()
+            && (pDelta->visibleOutlines[byteIndex] & (1u << (7u - outlineIndex % 8))) != 0;
+        const IndoorVertex &first = indoor.vertices[outline.vertex1Id];
+        const IndoorVertex &second = indoor.vertices[outline.vertex2Id];
+        lines.push_back(Json::array({first.x, first.y, second.x, second.y, outline.z, seen ? 1 : 0}));
+    }
+
+    layout["lines_are"] = "x1, y1, x2, y2, z, seen by the party (1 or 0)";
+    layout["lines"] = std::move(lines);
+    return layout;
+}
+
+// Where the party and everything alive on the map stand now.
+Json mapActorsJson(const GameSession &session, const IGameplayWorldRuntime &worldRuntime)
+{
+    const MonsterTable &monsters = session.data().monsterTable();
+    const float turns = worldRuntime.gameplayCameraYawRadians() / (Pi * 2.0f);
+    Json actors = Json::array();
+
+    for (size_t actorIndex = 0; actorIndex < worldRuntime.mapActorCount(); ++actorIndex)
+    {
+        GameplayRuntimeActorState actor;
+
+        if (!worldRuntime.actorRuntimeState(actorIndex, actor) || actor.isDead || actor.currentHp <= 0
+            || actor.isInvisible)
+        {
+            continue;
+        }
+
+        const MonsterTable::MonsterStatsEntry *pStats = monsters.findStatsById(actor.monsterId);
+        Json json = {
+            {"x", std::lround(actor.preciseX)},
+            {"y", std::lround(actor.preciseY)},
+            {"z", std::lround(actor.preciseZ)},
+            {"name", pStats != nullptr ? pStats->name : "monster " + std::to_string(actor.monsterId)},
+            {"hp", actor.currentHp},
+        };
+
+        if (pStats != nullptr)
+        {
+            json["level"] = pStats->level;
+        }
+
+        if (actor.hostileToParty)
+        {
+            json["hostile"] = true;
+
+            if (actor.hasDetectedParty)
+            {
+                json["has_seen_the_party"] = true;
+            }
+        }
+
+        actors.push_back(std::move(json));
+    }
+
+    return {
+        {"map", session.currentMapFileName()},
+        {"party",
+            {
+                {"x", std::lround(worldRuntime.partyX())},
+                {"y", std::lround(worldRuntime.partyY())},
+                {"z", std::lround(worldRuntime.partyFootZ())},
+                // Degrees counted counter-clockwise from east (+x), as the map's axes run.
+                {"heading", std::lround((turns - std::floor(turns)) * 360.0f)},
+            }},
+        {"actors", std::move(actors)},
+    };
+}
+
 nlohmann::json buildMcpGameState(
     const GameSession &session,
     const IGameplayWorldRuntime *pWorldRuntime,
@@ -2978,6 +3094,17 @@ nlohmann::json buildMcpGameState(
     if (wantedKeys.contains("map_loot"))
     {
         state["map_loot"] = mapLootJson(session, party, *pWorldRuntime, pMap);
+    }
+
+    // An indoor map's walls are thousands of lines, and the actors' places interest only a client drawing the map.
+    if (wantedKeys.contains("map_layout"))
+    {
+        state["map_layout"] = mapLayoutJson(session, *pWorldRuntime, pMap);
+    }
+
+    if (wantedKeys.contains("map_actors"))
+    {
+        state["map_actors"] = mapActorsJson(session, *pWorldRuntime);
     }
 
     Json trainers = trainersJson(session, party, *pWorldRuntime);

@@ -1,0 +1,624 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenYAMM companion</title>
+<style>
+:root {
+    --bg: #0e1014; --panel: #171a21; --line: #272c37; --text: #e8e6e1; --dim: #9198a5; --faint: #5d6471;
+    --gold: #e3b657; --red: #ec5d5e; --amber: #e8a03c; --green: #58b56a; --blue: #62a5e0; --violet: #a58be8;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); }
+body { font: 17px/1.4 system-ui, "Segoe UI", "Noto Sans", sans-serif; padding: 10px; }
+#board { display: flex; flex-direction: column; gap: 10px; max-width: 1500px; margin: 0 auto; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.panel > h2 { margin: 0 0 6px; font-size: 0.78em; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--dim); display: flex; justify-content: space-between; gap: 8px; }
+.panel > h2 span.aside { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--faint); }
+.t-note { border-left: 4px solid var(--blue); }
+.t-note.plan { border-left-color: var(--gold); }
+.t-note.warn { border-left-color: var(--amber); }
+.t-note.danger { border-left-color: var(--red); background: #22171a; }
+.t-note.good { border-left-color: var(--green); }
+.t-note p { margin: 0 0 6px; } .t-note p:last-child { margin-bottom: 0; }
+.t-note ul { margin: 4px 0; padding-left: 1.3em; }
+code { background: #232834; border-radius: 4px; padding: 0 4px; font-size: 0.92em; }
+b, strong { color: #fff; }
+.status { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: baseline; }
+.status .place { font-size: 1.35em; font-weight: 650; color: #fff; }
+.status .item { color: var(--dim); } .status .item b { color: var(--text); font-weight: 600; }
+.gold { color: var(--gold) !important; }
+.party { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.member { background: #1d212a; border-radius: 6px; padding: 6px 8px; min-width: 0; }
+.member .name { font-weight: 650; display: flex; justify-content: space-between; gap: 6px; }
+.member .name small { color: var(--dim); font-weight: 400; }
+.bar { height: 7px; background: #2a2f3b; border-radius: 4px; margin-top: 4px; overflow: hidden; }
+.bar i { display: block; height: 100%; border-radius: 4px; }
+.member .nums { display: flex; justify-content: space-between; font-size: 0.82em; color: var(--dim); margin-top: 2px; }
+.tag { display: inline-block; font-size: 0.74em; border-radius: 4px; padding: 0 5px; margin: 3px 3px 0 0;
+    background: #2a2f3b; color: var(--text); }
+.tag.bad { background: #5a2226; color: #ffd0d0; } .tag.good { background: #1f4a2b; color: #c9f2d2; }
+.tag.gold { background: #4a3a17; }
+.t-steps ol { list-style: none; padding: 0; margin: 0; counter-reset: step; }
+.t-steps li { counter-increment: step; display: grid; grid-template-columns: 1.9em 1fr; gap: 2px 8px; padding: 5px 0;
+    border-top: 1px solid var(--line); }
+.t-steps li:first-child { border-top: 0; }
+.t-steps li::before { content: counter(step); width: 1.7em; height: 1.7em; border-radius: 50%; background: #2a2f3b;
+    color: var(--dim); display: grid; place-items: center; font-size: 0.85em; font-weight: 650; }
+.t-steps li.next::before { background: var(--gold); color: #1a1405; }
+.t-steps li.next .what { color: #fff; font-weight: 600; }
+.t-steps li.done::before { content: "✓"; background: #1f4a2b; color: #c9f2d2; }
+.t-steps li.done .what { color: var(--faint); text-decoration: line-through; }
+.t-steps li.done .detail { display: none; }
+.t-steps .detail { grid-column: 2; color: var(--dim); font-size: 0.9em; } .t-steps .detail p { margin: 0; }
+.t-steps .way { color: var(--blue); white-space: nowrap; }
+table { width: 100%; border-collapse: collapse; font-size: 0.93em; }
+th { text-align: left; font-weight: 500; color: var(--faint); font-size: 0.85em; padding: 2px 8px 2px 0; }
+td { padding: 3px 8px 3px 0; border-top: 1px solid var(--line); vertical-align: top; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.empty { color: var(--faint); font-style: italic; }
+.quest { padding: 5px 0; border-top: 1px solid var(--line); } .quest:first-of-type { border-top: 0; }
+.quest .ends { color: var(--dim); font-size: 0.9em; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+.tile { background: #1d212a; border-radius: 6px; padding: 6px 8px; }
+.tile .v { font-size: 1.5em; font-weight: 650; color: #fff; } .tile .l { color: var(--dim); font-size: 0.82em; }
+.mapwrap { position: relative; } canvas.map { width: 100%; display: block; border-radius: 6px; background: #0a0c10; }
+.legend { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 0.8em; color: var(--dim); margin-top: 5px; }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
+#link { position: fixed; right: 8px; bottom: 6px; font-size: 0.75em; color: var(--faint); background: #0e1014cc;
+    padding: 1px 6px; border-radius: 4px; }
+#link.off { color: var(--red); }
+</style>
+</head>
+<body>
+<div id="board"></div>
+<div id="link">starting</div>
+<script>
+"use strict";
+// The page draws board.json (a list of panels an assistant writes; see README.md beside this file) over the running
+// game's MCP server, which serves this page. Live pieces poll the tools they name; nothing here decides what to show.
+
+const ENDPOINT = "/mcp";
+const INTERVALS = { get_overview: 1000, get_map_actors: 1000, get_map_monsters: 3000, get_party: 3000,
+    get_quests: 4000, get_map_loot: 5000, get_map: 5000, get_map_layout: 5000, get_inventory: 5000 };
+const DEFAULT_INTERVAL = 8000;
+
+const cache = new Map();      // key -> {tool, args, data, error, due, used}
+let board = { panels: [] };
+let boardText = "";
+let online = false;
+let rpcId = 0;
+const sticky = JSON.parse(localStorage.getItem("companion-done") || "{}");
+const pictures = new Map();   // map file -> Image | "none" | "loading"
+
+function keyOf(tool, args) { return tool + " " + JSON.stringify(args || {}); }
+
+// Registers interest in a tool's answer and returns the latest one (undefined until it arrives).
+function data(tool, args) {
+    const key = keyOf(tool, args);
+    let entry = cache.get(key);
+    if (!entry) { entry = { tool, args: args || {}, data: undefined, due: 0 }; cache.set(key, entry); }
+    entry.used = performance.now();
+    return entry.data;
+}
+
+async function call(tool, args) {
+    const response = await fetch(ENDPOINT, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "tools/call", params: { name: tool, arguments: args || {} } }) });
+    const message = await response.json();
+    if (message.error) { throw new Error(message.error.message || "error"); }
+    return message.result;
+}
+
+function resultJson(result) {
+    const text = (result.content || []).find(part => part.type === "text");
+    if (result.isError) { throw new Error(text ? text.text : "tool error"); }
+    try { return JSON.parse(text.text); } catch { return text ? text.text : null; }
+}
+
+async function pump() {
+    const now = performance.now();
+    let changed = false;
+    for (const [key, entry] of cache) {
+        if (now - entry.used > 30000) { cache.delete(key); continue; }
+        if (now < entry.due) { continue; }
+        entry.due = now + (INTERVALS[entry.tool] || DEFAULT_INTERVAL);
+        try {
+            const fresh = resultJson(await call(entry.tool, entry.args));
+            const text = JSON.stringify(fresh);
+            if (text !== entry.text) { entry.text = text; entry.data = fresh; changed = true; }
+            entry.error = null; online = true;
+        } catch (error) {
+            entry.error = String(error.message || error);
+            if (error instanceof TypeError) { online = false; break; }
+        }
+    }
+    if (changed) { render(); }
+    const link = document.getElementById("link");
+    link.className = online ? "" : "off";
+    link.textContent = online ? "live" : "game not running";
+    setTimeout(pump, online ? 250 : 2000);
+}
+
+async function loadBoard() {
+    try {
+        const response = await fetch("board.json?t=" + Date.now(), { cache: "no-store" });
+        if (response.ok) {
+            const text = await response.text();
+            if (text !== boardText) { boardText = text; board = JSON.parse(text); build(); }
+        }
+    } catch { /* keep the last board */ }
+    setTimeout(loadBoard, 2000);
+}
+
+// ---------- small helpers
+
+function esc(value) {
+    return String(value ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+// **bold**, `code`, lines starting with "- " as a list, blank line as a paragraph break.
+function rich(text) {
+    const inline = line => esc(line).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`(.+?)`/g, "<code>$1</code>");
+    let html = "", list = false;
+    for (const block of String(text ?? "").split(/\n/)) {
+        if (/^\s*- /.test(block)) {
+            if (!list) { html += "<ul>"; list = true; }
+            html += "<li>" + inline(block.replace(/^\s*- /, "")) + "</li>";
+        } else {
+            if (list) { html += "</ul>"; list = false; }
+            if (block.trim()) { html += "<p>" + inline(block) + "</p>"; }
+        }
+    }
+    return html + (list ? "</ul>" : "");
+}
+
+// a.b[0].c, a[key=value] (first match), a[*key=value] / a[*key!=value] (all matches), a[*] (flatten), .length
+function pick(root, path) {
+    if (path === undefined || path === null || path === "") { return root; }
+    let value = root;
+    for (const part of String(path).match(/[^.\[\]]+|\[[^\]]*\]/g) || []) {
+        if (value === undefined || value === null) { return undefined; }
+        if (part[0] !== "[") {
+            if (Array.isArray(value)) { value = part === "length" ? value.length : value.map(item => item?.[part]).filter(item => item !== undefined); }
+            else { value = value[part]; }
+            continue;
+        }
+        const inner = part.slice(1, -1);
+        if (/^\d+$/.test(inner)) { value = value[Number(inner)]; continue; }
+        if (!Array.isArray(value)) { return undefined; }
+        if (inner === "*") { value = value.flat(); continue; }
+        const all = inner[0] === "*";
+        const match = (all ? inner.slice(1) : inner).match(/^([^!=~<>]+)(!=|=|~|>|<)(.*)$/);
+        if (!match) { return undefined; }
+        const test = item => compare(pick(item, match[1]), match[2], match[3]);
+        value = all ? value.filter(test) : value.find(test);
+    }
+    return value;
+}
+
+function compare(actual, op, wanted) {
+    if (op === "~") { return String(actual ?? "").toLowerCase().includes(String(wanted).toLowerCase()); }
+    if (op === ">" || op === "gt") { return Number(actual) > Number(wanted); }
+    if (op === "<" || op === "lt") { return Number(actual) < Number(wanted); }
+    if (op === ">=" || op === "gte") { return Number(actual) >= Number(wanted); }
+    if (op === "<=" || op === "lte") { return Number(actual) <= Number(wanted); }
+    const same = String(actual ?? "") === String(wanted) || (actual === undefined && (wanted === "false" || wanted === false));
+    return op === "!=" || op === "not" ? !same : same;
+}
+
+// "{name} ({count})" over a row; a plain field name gives the value itself.
+function fill(template, row) {
+    if (!/[{]/.test(template)) { return pick(row, template); }
+    return template.replace(/\{([^}]+)\}/g, (_, path) => { const v = pick(row, path); return v === undefined ? "" : show(v); });
+}
+
+function show(value) {
+    if (value === undefined || value === null) { return ""; }
+    if (typeof value === "number") { return value.toLocaleString("en-US"); }
+    if (Array.isArray(value)) { return value.map(show).join(", "); }
+    if (typeof value === "object") { return Object.entries(value).map(([k, v]) => (typeof v === "number" ? v + " " + k : k + ": " + show(v))).join(", "); }
+    return String(value);
+}
+
+// Whether a place given with a map name ({x, y, map}) is on the party's map; one without a name always is.
+function onThisMap(place) {
+    const map = (data("get_overview") || {}).map || {};
+    return !place || !place.map || String(map.name).toLowerCase().includes(String(place.map).toLowerCase())
+        || String(map.file).toLowerCase() === String(place.map).toLowerCase();
+}
+
+function where(x, y) {
+    const position = (data("get_overview") || {}).position;
+    if (!position || x === undefined) { return ""; }
+    const dx = x - position.x, dy = y - position.y, dist = Math.hypot(dx, dy);
+    if (dist < 300) { return "here"; }
+    const names = ["east", "north-east", "north", "north-west", "west", "south-west", "south", "south-east"];
+    return names[(Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) + 8) % 8] + " " + Math.round(dist / 100) * 100;
+}
+
+function ratio(text) {
+    const match = /(-?\d+)\s*\/\s*(\d+)/.exec(String(text));
+    return match ? [Number(match[1]), Number(match[2])] : [0, 0];
+}
+
+function partyLevel() {
+    const members = (data("get_overview") || {}).members || [];
+    return members.length ? members.reduce((sum, m) => sum + (m.level || 0), 0) / members.length : 1;
+}
+
+function threatColor(level) {
+    const mine = partyLevel();
+    return level <= mine ? "#58b56a" : level <= mine + 3 ? "#e8a03c" : "#ec5d5e";
+}
+
+// ---------- conditions (steps tick themselves)
+
+function conditionMet(condition) {
+    if (!condition) { return false; }
+    if (Array.isArray(condition.all)) { return condition.all.every(conditionMet); }
+    if (Array.isArray(condition.any)) { return condition.any.some(conditionMet); }
+    const overview = data("get_overview") || {};
+    if (condition.map && !(String(pick(overview, "map.name")).toLowerCase().includes(condition.map.toLowerCase())
+        || String(pick(overview, "map.file")).toLowerCase() === condition.map.toLowerCase())) { return false; }
+    if (condition.on_map !== undefined) {
+        return String(pick(overview, "map.name")).toLowerCase().includes(String(condition.on_map).toLowerCase());
+    }
+    if (condition.chest_opened !== undefined) {
+        const loot = data("get_map_loot");
+        return [].concat(condition.chest_opened).every(id => pick(loot, "chests[chest=" + id + "].opened") === true);
+    }
+    if (condition.gold_at_least !== undefined) { return (overview.gold || 0) + (overview.bank_gold || 0) >= condition.gold_at_least; }
+    if (condition.level_at_least !== undefined) {
+        const members = overview.members || [];
+        return members.length > 0 && members.every(m => m.level >= condition.level_at_least);
+    }
+    if (condition.has_item !== undefined) { return JSON.stringify(data("get_inventory") || "").toLowerCase().includes('"name":"' + condition.has_item.toLowerCase()); }
+    if (condition.quest_taken !== undefined || condition.quest_done !== undefined) {
+        const quests = data("get_quests");
+        if (!quests) { return false; }
+        const wanted = String(condition.quest_taken ?? condition.quest_done).toLowerCase();
+        const present = (pick(quests, "journal_tabs[*]") || []).flatMap(tab => tab.quests || [])
+            .some(q => String(q.text).toLowerCase().includes(wanted));
+        return condition.quest_taken !== undefined ? present : !present;
+    }
+    if (condition.cleared) {
+        const actors = data("get_map_actors");
+        if (!actors) { return false; }
+        const radius = condition.cleared.radius || 2500;
+        return !(actors.actors || []).some(a => a.hostile && Math.hypot(a.x - condition.cleared.x, a.y - condition.cleared.y) < radius);
+    }
+    if (condition.tool) {
+        const value = pick(data(condition.tool, condition.args), condition.path);
+        if (value === undefined && data(condition.tool, condition.args) === undefined) { return false; }
+        for (const op of ["is", "not", "gte", "lte", "gt", "lt"]) {
+            if (condition[op] !== undefined) { return compare(value, op === "is" ? "=" : op, condition[op]); }
+        }
+        return condition.exists === false ? value === undefined : value !== undefined && value !== false;
+    }
+    return false;
+}
+
+function stepDone(step, index) {
+    if (step.done === true) { return true; }
+    const id = (board.id || "board") + ":" + (step.id || step.text);
+    if (sticky[id]) { return true; }
+    if (step.done_when && conditionMet(step.done_when)) {
+        if (step.sticky !== false) { sticky[id] = 1; localStorage.setItem("companion-done", JSON.stringify(sticky)); }
+        return true;
+    }
+    return false;
+}
+
+// ---------- panels
+
+const panels = {
+    status(panel) {
+        const o = data("get_overview");
+        if (!o) { return '<div class="empty">Waiting for the game…</div>'; }
+        if (!o.map) { return '<div class="empty">The game is at its menu.</div>'; }
+        const bits = [
+            `<span class="place">${esc(o.map.name)}</span>`,
+            `<span class="item"><b>${esc(o.date.weekday)}</b> ${esc(o.date.date)} · <b>${esc(o.date.time)}</b></span>`,
+            `<span class="item"><b class="gold">${show(o.gold)}</b> gold${o.bank_gold ? " (+" + show(o.bank_gold) + " banked)" : ""}</span>`,
+            `<span class="item"><b>${show(o.food)}</b> food</span>`,
+            `<span class="item">facing <b>${esc(pick(o, "position.facing"))}</b></span>`,
+            `<span class="item">${esc(o.reputation || "")}</span>`,
+        ];
+        for (const spell of o.party_spells || []) { bits.push(`<span class="tag good">${esc(spell.name || spell)}</span>`); }
+        return `<div class="status">${bits.join("")}</div>`;
+    },
+
+    note(panel) { return rich(panel.text); },
+
+    html(panel) { return panel.html || ""; },
+
+    party() {
+        const o = data("get_overview"), sheets = data("get_party") || [];
+        if (!o || !o.members) { return '<div class="empty">No party yet.</div>'; }
+        return '<div class="party">' + o.members.map((m, i) => {
+            const [hp, hpMax] = ratio(m.hp), [sp, spMax] = ratio(m.sp);
+            const part = hpMax ? hp / hpMax : 0;
+            const color = part > 0.6 ? "var(--green)" : part > 0.3 ? "var(--amber)" : "var(--red)";
+            const sheet = sheets[i] || {};
+            const tags = [];
+            for (const c of m.conditions || []) { tags.push(`<span class="tag bad">${esc(c)}</span>`); }
+            if (m.skill_points) { tags.push(`<span class="tag gold">${m.skill_points} skill pts</span>`); }
+            if (sheet.next_level_at && sheet.experience >= sheet.next_level_at) { tags.push('<span class="tag good">can train</span>'); }
+            const xp = sheet.next_level_at ? `<div class="nums"><span>xp ${show(sheet.experience)}</span><span>next ${show(sheet.next_level_at)}</span></div>` : "";
+            return `<div class="member"><div class="name"><span>${esc(m.name)}</span><small>${esc(m.class)} ${m.level}</small></div>
+                <div class="bar"><i style="width:${Math.max(0, Math.min(100, part * 100))}%;background:${color}"></i></div>
+                <div class="nums"><span>HP ${esc(m.hp)}</span><span>${spMax ? "SP " + esc(m.sp) : ""}</span></div>
+                ${spMax ? `<div class="bar"><i style="width:${sp / spMax * 100}%;background:var(--blue)"></i></div>` : ""}
+                ${xp}<div>${tags.join("")}</div></div>`;
+        }).join("") + "</div>";
+    },
+
+    steps(panel) {
+        let nextFound = false;
+        const items = (panel.items || []).map((step, index) => {
+            const done = stepDone(step, index);
+            const next = !done && !nextFound;
+            if (next) { nextFound = true; }
+            const way = step.at && !done ? ` <span class="way">${esc(onThisMap(step.at) ? where(step.at.x, step.at.y) : "in " + step.at.map)}</span>` : "";
+            return `<li class="${done ? "done" : next ? "next" : ""}"><span class="what">${rich(step.text).replace(/^<p>|<\/p>$/g, "")}${way}</span>
+                ${step.detail ? `<span class="detail">${rich(step.detail)}</span>` : ""}</li>`;
+        });
+        return `<ol>${items.join("")}</ol>`;
+    },
+
+    table(panel) {
+        const source = data(panel.tool, panel.args);
+        if (source === undefined) { return '<div class="empty">…</div>'; }
+        let rows = pick(source, panel.rows);
+        if (rows && !Array.isArray(rows)) { rows = Object.entries(rows).map(([key, value]) => ({ key, value })); }
+        rows = (rows || []).filter(row => (panel.where || []).every(w => compare(pick(row, w.field), w.op || "=", w.value)));
+        if (panel.sort) { const s = panel.sort, sign = s.desc ? -1 : 1; rows = [...rows].sort((a, b) => {
+            const x = pick(a, s.field), y = pick(b, s.field); return (x > y ? 1 : x < y ? -1 : 0) * sign; }); }
+        const total = rows.length;
+        if (panel.limit) { rows = rows.slice(0, panel.limit); }
+        if (!rows.length) { return `<div class="empty">${esc(panel.empty || "Nothing.")}</div>`; }
+        const columns = panel.columns || [];
+        const cell = (column, row) => {
+            let value = column.field === "@where" ? where(row.x, row.y) : fill(column.field, row);
+            const style = column.color === "threat" ? ` style="color:${threatColor(Number(pick(row, column.color_field || column.field)))}"` : "";
+            return `<td class="${column.num ? "num" : ""}"${style}>${esc(show(value))}</td>`;
+        };
+        return `<table><tr>${columns.map(c => `<th class="${c.num ? "num" : ""}">${esc(c.label)}</th>`).join("")}</tr>
+            ${rows.map(row => `<tr>${columns.map(c => cell(c, row)).join("")}</tr>`).join("")}</table>
+            ${total > rows.length ? `<div class="empty">${total - rows.length} more</div>` : ""}`;
+    },
+
+    tiles(panel) {
+        return '<div class="tiles">' + (panel.items || []).map(item => {
+            const value = item.tool ? pick(data(item.tool, item.args), item.path) : item.value;
+            return `<div class="tile"><div class="v" style="${item.color ? "color:" + esc(item.color) : ""}">${esc(show(value) || "–")}${esc(item.unit || "")}</div><div class="l">${esc(item.label)}</div></div>`;
+        }).join("") + "</div>";
+    },
+
+    quests(panel) {
+        const quests = data("get_quests");
+        if (!quests) { return '<div class="empty">…</div>'; }
+        const list = (quests.journal_tabs || []).flatMap(tab => tab.quests || [])
+            .filter(q => !(panel.hide || []).some(text => String(q.text).toLowerCase().includes(text.toLowerCase())));
+        if (!list.length) { return '<div class="empty">No quests.</div>'; }
+        return list.map(q => {
+            const end = (q.ended_by || [])[0] || {};
+            const who = (end.who || [])[0] || {};
+            const gives = end.gives || {};
+            const pay = [gives.gold ? show(gives.gold) + " gold" : "", gives.experience ? show(gives.experience) + " xp" : "",
+                ...(gives.items || [])].filter(Boolean).join(", ");
+            const needs = (end.needs || []).join(", ");
+            return `<div class="quest"><div>${esc(q.text)}</div><div class="ends">${who.npc ? "→ " + esc(who.npc) + (who.at ? ", " + esc([].concat(who.at)[0]) : "") : ""}
+                ${needs ? " · needs " + esc(needs) : ""}${pay ? ` · <span class="gold">${esc(pay)}</span>` : ""}</div></div>`;
+        }).join("");
+    },
+
+    map(panel, element) { return null; },
+};
+
+// ---------- the map
+
+const LAYER_DEFAULT = ["camps", "monsters", "chests", "exits", "sites", "houses", "steps"];
+
+function drawMap(panel, canvas) {
+    const layout = data("get_map_layout"), actors = data("get_map_actors");
+    const dpr = window.devicePixelRatio || 1;
+    const width = canvas.clientWidth, height = Math.round(Math.min(window.innerHeight * (panel.height || 0.45), width * (panel.aspect || 1)));
+    if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+        canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr); canvas.style.height = height + "px";
+    }
+    const g = canvas.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.fillStyle = "#0a0c10"; g.fillRect(0, 0, width, height);
+    if (!layout || !actors || !actors.party) { g.fillStyle = "#5d6471"; g.font = "15px system-ui"; g.fillText("Waiting for the map…", 12, 24); return; }
+    const party = actors.party, layers = new Set(panel.show || LAYER_DEFAULT);
+
+    // What part of the world to show.
+    let bounds;
+    if (layout.picture) { bounds = { minX: layout.picture.min_x, maxX: layout.picture.max_x, minY: layout.picture.min_y, maxY: layout.picture.max_y }; }
+    else if (layout.lines && layout.lines.length) {
+        bounds = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
+        for (const l of layout.lines) { bounds.minX = Math.min(bounds.minX, l[0], l[2]); bounds.maxX = Math.max(bounds.maxX, l[0], l[2]);
+            bounds.minY = Math.min(bounds.minY, l[1], l[3]); bounds.maxY = Math.max(bounds.maxY, l[1], l[3]); }
+        const pad = Math.max(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY) * 0.04 + 100;
+        bounds.minX -= pad; bounds.maxX += pad; bounds.minY -= pad; bounds.maxY += pad;
+    } else { bounds = { minX: party.x - 8000, maxX: party.x + 8000, minY: party.y - 8000, maxY: party.y + 8000 }; }
+    const view = panel.view || (layout.indoor ? "all" : "follow");
+    let cx, cy, span;
+    if (typeof view === "object") { cx = view.x; cy = view.y; span = view.span || 16000; }
+    else if (view === "follow") { cx = party.x; cy = party.y; span = panel.span || (layout.indoor ? 6000 : 20000); }
+    else { cx = (bounds.minX + bounds.maxX) / 2; cy = (bounds.minY + bounds.maxY) / 2;
+        span = Math.max(bounds.maxX - bounds.minX, (bounds.maxY - bounds.minY) * width / height); }
+    const scale = width / span;
+    if (view === "follow" && layout.picture) {   // do not scroll past the edge of the painted map
+        const halfW = span / 2, halfH = height / scale / 2;
+        cx = Math.max(bounds.minX + halfW, Math.min(bounds.maxX - halfW, cx));
+        cy = Math.max(bounds.minY + halfH, Math.min(bounds.maxY - halfH, cy));
+    }
+    const sx = x => (x - cx) * scale + width / 2, sy = y => height / 2 - (y - cy) * scale;
+
+    if (layout.picture) {
+        const picture = pictureFor(layout.map);
+        if (picture instanceof Image) {
+            const p = layout.picture;
+            const left = sx(p.flip_x ? p.max_x : p.min_x), right = sx(p.flip_x ? p.min_x : p.max_x);
+            const top = sy(p.flip_y ? p.max_y : p.min_y), bottom = sy(p.flip_y ? p.min_y : p.max_y);
+            g.globalAlpha = panel.dim === undefined ? 0.8 : panel.dim;
+            g.imageSmoothingQuality = "high";
+            g.save(); g.translate(left, top); g.scale((right - left) / picture.width, (bottom - top) / picture.height);
+            g.drawImage(picture, 0, 0); g.restore(); g.globalAlpha = 1;
+        }
+    }
+    if (layout.lines) {
+        for (const pass of [0, 1]) {            // unseen first, seen over it
+            g.beginPath();
+            for (const l of layout.lines) {
+                if (l[5] !== pass) { continue; }
+                g.moveTo(sx(l[0]), sy(l[1])); g.lineTo(sx(l[2]), sy(l[3]));
+            }
+            g.strokeStyle = pass ? "#e2dccd" : "#4a5468"; g.lineWidth = pass ? 1.3 : 1; g.stroke();
+        }
+    }
+
+    const label = (text, x, y, color, size) => {
+        g.font = `600 ${size || 12}px system-ui`; g.textAlign = "center"; g.lineWidth = 3; g.strokeStyle = "#0a0c10e0";
+        g.strokeText(text, x, y); g.fillStyle = color || "#e8e6e1"; g.fillText(text, x, y);
+    };
+    const names = span < (panel.label_span || 14000);
+
+    if (layers.has("houses")) {
+        for (const house of (data("get_map") || {}).houses || []) {
+            if (house.x === undefined) { continue; }
+            g.fillStyle = "#62a5e0"; g.fillRect(sx(house.x) - 3, sy(house.y) - 3, 6, 6);
+            if (names && house.name) { label(house.name, sx(house.x), sy(house.y) - 6, "#a9cdf0", 11); }
+        }
+    }
+    if (layers.has("sites")) {
+        for (const site of (data("get_map") || {}).sites || []) {
+            if (site.x === undefined) { continue; }
+            g.beginPath(); g.arc(sx(site.x), sy(site.y), 3.5, 0, 7); g.fillStyle = "#a58be8"; g.fill();
+            if (names) { label(site.kind || site.name, sx(site.x), sy(site.y) + 14, "#c9bbf3", 10); }
+        }
+    }
+    if (layers.has("monsters")) {
+        for (const actor of actors.actors || []) {
+            if (!actor.hostile && panel.peaceful === false) { continue; }
+            g.beginPath(); g.arc(sx(actor.x), sy(actor.y), actor.hostile ? 2.6 : 1.8, 0, 7);
+            g.fillStyle = actor.hostile ? (actor.has_seen_the_party ? "#ff8a8a" : threatColor(actor.level)) : "#6f7785"; g.fill();
+        }
+    }
+    if (layers.has("camps")) {
+        for (const camp of (data("get_map_monsters") || {}).hostile_camps || []) {
+            if (camp.x === undefined || camp.count < (panel.camp_min || 2)) { continue; }
+            const r = 8 + Math.min(14, Math.sqrt(camp.count) * 2.2), color = threatColor(camp.highest_level);
+            g.beginPath(); g.arc(sx(camp.x), sy(camp.y), r, 0, 7); g.fillStyle = color + "38"; g.fill();
+            g.strokeStyle = color; g.lineWidth = 1.5; g.stroke();
+            label(String(camp.count), sx(camp.x), sy(camp.y) + 4, "#fff", 12);
+        }
+    }
+    if (layers.has("chests")) {
+        for (const chest of (data("get_map_loot") || {}).chests || []) {
+            if (chest.x === undefined) { continue; }
+            const x = sx(chest.x), y = sy(chest.y);
+            if (chest.opened) { g.strokeStyle = "#6b6351"; g.lineWidth = 1; g.strokeRect(x - 3.5, y - 3.5, 7, 7); }
+            else { g.fillStyle = "#e3b657"; g.fillRect(x - 4.5, y - 4.5, 9, 9); g.strokeStyle = "#1a1405"; g.lineWidth = 1; g.strokeRect(x - 4.5, y - 4.5, 9, 9); }
+        }
+    }
+    if (layers.has("exits")) {
+        for (const exit of (data("get_map") || {}).entrances_and_exits || []) {
+            if (exit.x === undefined) { continue; }
+            const x = sx(exit.x), y = sy(exit.y);
+            g.beginPath(); g.moveTo(x, y - 6); g.lineTo(x + 6, y); g.lineTo(x, y + 6); g.lineTo(x - 6, y); g.closePath();
+            g.fillStyle = "#fff"; g.fill(); g.strokeStyle = "#0a0c10"; g.lineWidth = 1; g.stroke();
+            label(exit.to || "exit", x, y - 9, "#fff", 12);
+        }
+    }
+    // Marks the board itself places: its own, and the steps that say where they are.
+    const marks = [...(panel.marks || [])];
+    if (layers.has("steps")) {
+        for (const other of board.panels || []) {
+            if (other.type !== "steps") { continue; }
+            (other.items || []).forEach((step, index) => { if (step.at && step.at.x !== undefined && onThisMap(step.at) && !stepDone(step, index)) { marks.push({ x: step.at.x, y: step.at.y, pin: String(index + 1), label: step.at.label }); } });
+        }
+    }
+    for (const mark of marks) {
+        if (!onThisMap(mark)) { continue; }
+        const x = Math.max(12, Math.min(width - 12, sx(mark.x))), y = Math.max(12, Math.min(height - 12, sy(mark.y)));
+        g.beginPath(); g.arc(x, y, mark.pin ? 10 : 6, 0, 7); g.fillStyle = mark.color || "#e3b657"; g.fill();
+        g.strokeStyle = "#1a1405"; g.lineWidth = 1.5; g.stroke();
+        if (mark.pin) { g.font = "700 12px system-ui"; g.textAlign = "center"; g.fillStyle = "#1a1405"; g.fillText(mark.pin, x, y + 4); }
+        if (mark.label) { label(mark.label, x, y - (mark.pin ? 14 : 10), mark.color || "#f1d9a0", 12); }
+    }
+    // The party: an arrow along its heading.
+    const px = sx(party.x), py = sy(party.y), angle = -party.heading * Math.PI / 180;
+    g.save(); g.translate(px, py); g.rotate(angle);
+    g.beginPath(); g.moveTo(13, 0); g.lineTo(-8, 8); g.lineTo(-4, 0); g.lineTo(-8, -8); g.closePath();
+    g.fillStyle = "#ffffff"; g.fill(); g.strokeStyle = "#0a0c10"; g.lineWidth = 2; g.stroke(); g.restore();
+    g.textAlign = "left";
+}
+
+function pictureFor(map) {
+    const known = pictures.get(map);
+    if (known) { return known; }
+    pictures.set(map, "loading");
+    call("get_map_picture", { max_size: 1024 }).then(result => {
+        const image = (result.content || []).find(part => part.type === "image");
+        if (!image) { pictures.set(map, "none"); return; }
+        const element = new Image();
+        element.onload = () => { pictures.set(map, element); render(); };
+        element.src = `data:${image.mimeType};base64,${image.data}`;
+    }).catch(() => pictures.delete(map));
+    return "loading";
+}
+
+// ---------- building and drawing the board
+
+function build() {
+    const root = document.getElementById("board");
+    root.innerHTML = "";
+    document.body.style.fontSize = (board.font_size || 17) + "px";
+    document.title = board.title || "OpenYAMM companion";
+    (board.panels || []).forEach((panel, index) => {
+        const section = document.createElement("section");
+        section.className = "panel t-" + esc(panel.type) + (panel.tone ? " " + esc(panel.tone) : "");
+        section.dataset.index = index;
+        if (panel.title) { const h = document.createElement("h2"); h.innerHTML = `<span>${esc(panel.title)}</span><span class="aside"></span>`; section.appendChild(h); }
+        const body = document.createElement("div"); body.className = "body";
+        if (panel.type === "map") {
+            body.className = "body mapwrap";
+            body.innerHTML = '<canvas class="map"></canvas><div class="legend"><span><i style="background:#fff"></i>you</span><span><i style="background:#58b56a"></i>easy</span><span><i style="background:#e8a03c"></i>harder</span><span><i style="background:#ec5d5e"></i>dangerous</span><span><i style="background:#e3b657;border-radius:2px"></i>unopened chest</span><span><i style="background:#62a5e0;border-radius:2px"></i>house</span><span><i style="background:#a58be8"></i>fountain, shrine…</span></div>';
+            body.querySelector("canvas").addEventListener("click", () => { panel.view = (panel.view || "follow") === "follow" ? "all" : "follow"; render(); });
+        }
+        section.appendChild(body);
+        root.appendChild(section);
+    });
+    render();
+}
+
+function render() {
+    for (const section of document.querySelectorAll("#board > section")) {
+        const panel = (board.panels || [])[Number(section.dataset.index)];
+        if (!panel) { continue; }
+        const body = section.querySelector(".body");
+        try {
+            if (panel.type === "map") { drawMap(panel, body.querySelector("canvas")); continue; }
+            const make = panels[panel.type];
+            const html = make ? make(panel) : `<div class="empty">Unknown panel type ${esc(panel.type)}</div>`;
+            if (body.dataset.html !== html) { body.innerHTML = html; body.dataset.html = html; }
+            const aside = section.querySelector(".aside");
+            if (aside && panel.aside) { aside.textContent = panel.aside.tool ? show(pick(data(panel.aside.tool, panel.aside.args), panel.aside.path)) + (panel.aside.unit || "") : panel.aside; }
+        } catch (error) { body.innerHTML = `<div class="empty">${esc(error.message)}</div>`; }
+    }
+}
+
+window.addEventListener("resize", render);
+data("get_overview");
+loadBoard();
+pump();
+setInterval(render, 1000);
+</script>
+</body>
+</html>

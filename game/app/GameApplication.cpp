@@ -12922,6 +12922,12 @@ void GameApplication::updateMcpServer(bool drawing)
         {
             m_pMcpServer = std::make_unique<McpServer>();
             m_pMcpServer->setControlAllowed(controlAllowed);
+
+            if (const char *pPages = std::getenv("OPENYAMM_MCP_PAGES"); pPages != nullptr && *pPages != '\0')
+            {
+                std::error_code pathError;
+                m_pMcpServer->setPagesFolder(std::filesystem::absolute(pPages, pathError).string());
+            }
             std::string error;
 
             if (m_pMcpServer->start(port, error))
@@ -12968,6 +12974,31 @@ void GameApplication::updateMcpServer(bool drawing)
                         m_pMcpServer->completeScreenshot(id, width, height, pixels);
                     }
                 });
+            continue;
+        }
+
+        if (command.kind == McpCommand::Kind::MapPicture)
+        {
+            const IGameplayWorldRuntime *pWorldRuntime = m_gameSession.activeWorldRuntime();
+            GameplayMinimapState minimap = {};
+            int width = 0;
+            int height = 0;
+            const std::vector<uint8_t> *pPixels = nullptr;
+
+            if (pWorldRuntime != nullptr && pWorldRuntime->tryGetGameplayMinimapState(minimap)
+                && !minimap.vectorBackground && !minimap.textureName.empty())
+            {
+                pPixels = m_gameSession.gameplayUiRuntime().hudTexturePixels(minimap.textureName, width, height);
+            }
+
+            if (pPixels == nullptr || width <= 0 || height <= 0)
+            {
+                // No painted map: the tool says so.
+                m_pMcpServer->completeCommand(command.id, {McpCommandStatus::Done, {}, {}});
+                continue;
+            }
+
+            m_pMcpServer->completeScreenshot(command.id, uint32_t(width), uint32_t(height), *pPixels);
             continue;
         }
 

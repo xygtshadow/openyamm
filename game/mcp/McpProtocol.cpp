@@ -22,6 +22,7 @@ constexpr int InvalidParams = -32602;
 // take_screenshot's default longest side: a 16:9 frame at it stays under the 1.15 megapixels an assistant's image input
 // takes without scaling it down again.
 constexpr int DefaultScreenshotSide = 1280;
+constexpr int DefaultMapPictureSide = 1024;
 constexpr int MinScreenshotSide = 256;
 constexpr int MaxScreenshotSide = 3840;
 
@@ -74,6 +75,8 @@ enum class ToolKind
     SaveCommand,
     ListConsoleCommands,
     TakeScreenshot,
+    // The painted map of the party's map, through the same path as a screenshot.
+    MapPicture,
 };
 
 struct ToolDefinition
@@ -144,7 +147,7 @@ constexpr const char *TextArgumentSchema = R"({
     "additionalProperties":false
 })";
 
-constexpr std::array<ToolDefinition, 28> Tools = {{
+constexpr std::array<ToolDefinition, 31> Tools = {{
     {
         "get_overview",
         "Where the party is and how it stands: world and ruleset, map (name and file), position (x grows east, y "
@@ -327,6 +330,49 @@ constexpr std::array<ToolDefinition, 28> Tools = {{
         ToolKind::State,
         "map_loot",
         NoArgumentsSchema,
+    },
+    {
+        "get_map_layout",
+        "For a client that draws the party's map: picture gives the world bounds the painted map lies over "
+        "(get_map_picture is the image; flip_y means its top row is max_y), and on an indoor map lines gives every "
+        "wall line of the automap as x1, y1, x2, y2, z and whether the party has seen it. The other map tools give "
+        "each thing's x and y in the same frame.",
+        ToolKind::State,
+        "map_layout",
+        NoArgumentsSchema,
+    },
+    {
+        "get_map_actors",
+        "For a client that draws the party's map: where the party stands and faces (heading in degrees counted "
+        "counter-clockwise from east) and every living monster and person of the map with x, y, z, name, level, hp, "
+        "whether it is hostile and whether it has seen the party. Long on a town map: get_map_monsters sums it up.",
+        ToolKind::State,
+        "map_actors",
+        NoArgumentsSchema,
+    },
+    {
+        "get_map_picture",
+        "The painted map of the party's map (the journal's map picture) as a JPEG, PNG if png is true, its longest "
+        "side at most max_size pixels (default 1024). An indoor map drawn from lines has none: get_map_layout gives "
+        "its lines. The game's window must be visible.",
+        ToolKind::MapPicture,
+        nullptr,
+        R"({
+            "type":"object",
+            "properties":{
+                "max_size":{
+                    "type":"integer",
+                    "minimum":256,
+                    "maximum":3840,
+                    "description":"Longest side in pixels (default 1024). The picture is never scaled up."
+                },
+                "png":{
+                    "type":"boolean",
+                    "description":"PNG instead of JPEG."
+                }
+            },
+            "additionalProperties":false
+        })",
     },
     {
         "get_map_events",
@@ -1406,9 +1452,11 @@ Json callTool(const ToolDefinition &tool, const Json &arguments, const McpGameHa
         return toolTextResult(result.text.empty() ? std::string("(no output)") : result.text, false);
     }
     case ToolKind::TakeScreenshot:
+    case ToolKind::MapPicture:
     {
         McpScreenshotRequest request;
-        request.maxSide = DefaultScreenshotSide;
+        request.mapPicture = tool.kind == ToolKind::MapPicture;
+        request.maxSide = request.mapPicture ? DefaultMapPictureSide : DefaultScreenshotSide;
         request.png = boolArgument(arguments, "png");
 
         if (arguments.contains("max_size") && arguments["max_size"].is_number())
@@ -1431,7 +1479,10 @@ Json callTool(const ToolDefinition &tool, const Json &arguments, const McpGameHa
 
         if (result.image.empty())
         {
-            return toolTextResult("The game took no picture.", true);
+            return toolTextResult(
+                request.mapPicture ? "This map has no painted picture (get_map_layout gives an indoor map's lines)."
+                                   : "The game took no picture.",
+                true);
         }
 
         Json content = Json::array();

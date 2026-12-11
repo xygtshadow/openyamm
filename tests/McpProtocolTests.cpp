@@ -198,13 +198,14 @@ TEST_CASE("Mcp tools/list names every tool with a schema and truthful annotation
     McpGameHandlers handlers = freshStateHandlers();
     const Json response = respond(request(3, "tools/list"), handlers);
     const Json &tools = response["result"]["tools"];
-    CHECK(tools.size() == 28);
+    CHECK(tools.size() == 31);
 
     for (const char *pName : {"get_overview", "get_party", "get_inventory", "get_quests", "get_notes", "get_map",
              "get_shops", "get_spells", "find_trainers", "take_screenshot", "list_console_commands", "run_console_command",
              "get_map_monsters", "get_map_loot", "get_map_events", "lookup_monster", "lookup_item", "find_npc",
              "lookup_quest", "get_world_maps", "search_map_scripts", "lookup_potion", "lookup_enchantment", "lookup_hireling",
-             "lookup_mechanics", "list_saves", "save_game", "load_game"})
+             "lookup_mechanics", "list_saves", "save_game", "load_game", "get_map_layout", "get_map_actors",
+             "get_map_picture"})
     {
         const Json *pTool = findTool(tools, pName);
         REQUIRE_MESSAGE(pTool != nullptr, pName);
@@ -513,6 +514,40 @@ TEST_CASE("Mcp command tools say when the game's window is not drawing")
         CHECK(response["result"]["isError"] == true);
         CHECK(resultText(response).find("window must be visible") != std::string::npos);
     }
+}
+
+TEST_CASE("Mcp get_map_picture asks for the painted map and says when the map has none")
+{
+    McpGameHandlers handlers;
+    McpScreenshotRequest asked;
+    bool painted = true;
+    handlers.takeScreenshot = [&asked, &painted](const McpScreenshotRequest &request)
+    {
+        asked = request;
+        McpCommandResult result{McpCommandStatus::Done, {}, {}};
+
+        if (painted)
+        {
+            result.image = {0xff, 0xd8};
+            result.imageMimeType = "image/jpeg";
+        }
+
+        return result;
+    };
+
+    const Json response = respond(toolCall(1, "get_map_picture"), handlers);
+    CHECK(asked.mapPicture);
+    CHECK(asked.maxSide == 1024);
+    CHECK(response["result"]["isError"] == false);
+    CHECK(response["result"]["content"][0]["type"] == "image");
+
+    respond(toolCall(2, "take_screenshot"), handlers);
+    CHECK_FALSE(asked.mapPicture);
+
+    painted = false;
+    const Json none = respond(toolCall(3, "get_map_picture"), handlers);
+    CHECK(none["result"]["isError"] == true);
+    CHECK(resultText(none).find("no painted picture") != std::string::npos);
 }
 
 TEST_CASE("Mcp take_screenshot returns the picture as base64 image content of its type")

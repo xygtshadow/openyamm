@@ -21,6 +21,9 @@ struct McpCommand
         ConsoleLine,
         // Capture the frame (take_screenshot): answer with McpServer::completeScreenshot.
         Screenshot,
+        // The painted map of the party's map (get_map_picture): answer with completeScreenshot, or with a Done
+        // completeCommand when the map has none.
+        MapPicture,
     };
 
     uint64_t id = 0;
@@ -56,6 +59,9 @@ public:
     // Before start: whether console commands that change the game run (the tools describe it).
     void setControlAllowed(bool allowed);
     bool controlAllowed() const;
+    // Before start: a folder of static pages served at "/" beside the endpoint (OPENYAMM_MCP_PAGES), for a page
+    // that shows the game in a browser. Empty serves none.
+    void setPagesFolder(std::string folder);
 
     // Listens on 127.0.0.1:port. False with error when the port cannot be bound.
     bool start(int port, std::string &error);
