@@ -1605,6 +1605,33 @@ int HouseServiceRuntime::sellPrice(
         houseEntry.resaleCapPercent);
 }
 
+std::optional<int> HouseServiceRuntime::itemServicePrice(
+    const Party &party,
+    const ItemTable &itemTable,
+    const StandardItemEnchantTable &standardItemEnchantTable,
+    const SpecialItemEnchantTable &specialItemEnchantTable,
+    const HouseEntry &houseEntry,
+    const InventoryItem &item,
+    bool identify,
+    int effectiveReputation)
+{
+    const ItemDefinition *pItemDefinition = itemTable.get(item.objectDescriptionId);
+
+    if (pItemDefinition == nullptr || !(identify ? supportsIdentify(houseEntry) : supportsRepair(houseEntry))
+        || !isShopItemFamilyAllowed(houseEntry, *pItemDefinition))
+    {
+        return std::nullopt;
+    }
+
+    const float multiplier =
+        gameRulesFor(&party).items.shopServiceMultiplier(*pItemDefinition, identify, houseEntry.priceMultiplier);
+    return identify
+        ? PriceCalculator::itemIdentificationPrice(partyMerchantMember(party), item, *pItemDefinition, multiplier,
+            &standardItemEnchantTable, &specialItemEnchantTable, effectiveReputation)
+        : PriceCalculator::itemRepairPrice(partyMerchantMember(party), item, *pItemDefinition, multiplier,
+            &standardItemEnchantTable, &specialItemEnchantTable, effectiveReputation);
+}
+
 bool HouseServiceRuntime::canSellItemToHouse(
     const ItemTable &itemTable,
     const HouseEntry &houseEntry,

@@ -178,7 +178,8 @@ constexpr std::array<ToolDefinition, 31> Tools = {{
         "(quest items, crafting, alchemy, loot). Items are named as the game shows them, so an unidentified item "
         "shows its unidentified name; an identified one also has its skill, its damage dice or armour, and its "
         "value in gold before any shop's price. sells_for: the most a shop on the party's map pays for the item and "
-        "which shop, with Merchant skill and reputation counted (what shops charge: get_shops).",
+        "which shop, with Merchant skill and reputation counted (what shops charge: get_shops). identify_for on an "
+        "unidentified item and repair_for on a broken one: the cheapest shop on the map that does it, and its price.",
         ToolKind::State,
         "inventory",
         MemberArgumentSchema,

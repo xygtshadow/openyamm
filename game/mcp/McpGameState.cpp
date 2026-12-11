@@ -967,10 +967,31 @@ void addSellOffer(
         effectivePartyReputation(worldRuntime.currentLocationReputation(), worldRuntime.eventRuntimeState());
     int bestPrice = 0;
     const HouseEntry *pBestHouse = nullptr;
+    // The cheapest shop here that will identify it (when it is unidentified) or repair it (when it is broken).
+    const bool wantsService = !item.identified || item.broken;
+    std::optional<int> cheapestService;
+    const HouseEntry *pServiceHouse = nullptr;
 
     for (const auto &[houseId, house] : session.data().houseTable().entries())
     {
-        if (house.mapId != uint32_t(pEntry->id) || !HouseServiceRuntime::canSellItemToHouse(*pItemTable, house, item))
+        if (house.mapId != uint32_t(pEntry->id))
+        {
+            continue;
+        }
+
+        if (wantsService)
+        {
+            const std::optional<int> service = HouseServiceRuntime::itemServicePrice(party, *pItemTable,
+                *pStandardEnchants, *pSpecialEnchants, house, item, !item.identified, effectiveReputation);
+
+            if (service && (!cheapestService || *service < *cheapestService))
+            {
+                cheapestService = service;
+                pServiceHouse = &house;
+            }
+        }
+
+        if (!HouseServiceRuntime::canSellItemToHouse(*pItemTable, house, item))
         {
             continue;
         }
@@ -988,6 +1009,12 @@ void addSellOffer(
     if (pBestHouse != nullptr)
     {
         json["sells_for"] = {{"gold", bestPrice}, {"at", Engine::localize(pBestHouse->name)}};
+    }
+
+    if (pServiceHouse != nullptr)
+    {
+        json[!item.identified ? "identify_for" : "repair_for"] =
+            {{"gold", *cheapestService}, {"at", Engine::localize(pServiceHouse->name)}};
     }
 }
 

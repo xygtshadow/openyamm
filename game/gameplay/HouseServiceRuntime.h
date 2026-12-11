@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -89,6 +90,17 @@ public:
         const InventoryItem &item,
         int effectiveReputation = 0);
     static bool canSellItemToHouse(const ItemTable &itemTable, const HouseEntry &houseEntry, const InventoryItem &item);
+    // What the house asks to identify (identify true) or repair the item, as its own dialog quotes it; nullopt when
+    // the house does not offer the service or does not deal in the item's kind.
+    static std::optional<int> itemServicePrice(
+        const Party &party,
+        const ItemTable &itemTable,
+        const StandardItemEnchantTable &standardItemEnchantTable,
+        const SpecialItemEnchantTable &specialItemEnchantTable,
+        const HouseEntry &houseEntry,
+        const InventoryItem &item,
+        bool identify,
+        int effectiveReputation = 0);
     static std::string buildBuyHoverText(
         const Party &party,
         const ItemTable &itemTable,
