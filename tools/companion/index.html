@@ -14,6 +14,15 @@ html, body { margin: 0; background: var(--bg); color: var(--text); }
 body { font: 17px/1.4 system-ui, "Segoe UI", "Noto Sans", sans-serif; padding: 10px; }
 #board { display: flex; flex-direction: column; gap: 10px; max-width: 1500px; margin: 0 auto; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+/* Panels that share a row sit side by side; one that keeps in view stays on screen while the row scrolls past. */
+#board > .row { display: flex; gap: 10px; align-items: flex-start; }
+#board > .row > .panel { flex: var(--grow, 1) 1 0; min-width: 0; }
+#board > .row > .panel.keep-in-view { position: sticky; top: 10px; }
+@media (max-width: 800px) {
+    #board > .row { flex-direction: column; align-items: stretch; }
+    #board > .row > .panel { flex: none; }
+    #board > .row > .panel.keep-in-view { position: static; }
+}
 .panel > h2 { margin: 0 0 6px; font-size: 0.78em; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
     color: var(--dim); display: flex; justify-content: space-between; gap: 8px; }
 .panel > h2 span.aside { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--faint); }
@@ -435,7 +444,9 @@ function hireWishes(panel) {
         const nearest = offers.filter(o => o.profession === wish.profession).sort((a, b) =>
             Math.hypot(a.x - overview.position.x, a.y - overview.position.y) - Math.hypot(b.x - overview.position.x, b.y - overview.position.y))[0];
         if (!nearest) { missing.push(wish.profession); continue; }
-        found.push({ ...nearest, why: wish.why, can: gold - (panel.keep_gold ?? reservedGold()) >= nearest.fee });
+        // The gold the party must hold before it can pay: the fee on top of what the board has set aside.
+        const need = nearest.fee + (panel.keep_gold ?? reservedGold());
+        found.push({ ...nearest, why: wish.why, need, can: gold >= need });
     }
     return { have, found, missing, slots: panel.slots ?? 4 };
 }
@@ -615,7 +626,7 @@ const panels = {
         const wishes = hireWishes(panel);
         if (!wishes) { return '<div class="empty">…</div>'; }
         const { have, found, missing, slots } = wishes;
-        const lines = found.map(one => `<li class="${one.can ? "can" : "cannot"}"><b>${one.can ? "Hire now" : "When you have " + one.fee}</b>: ${esc(one.name)} the ${esc(one.profession)}, ${one.fee} gold and ${one.fee / 100}% of loot
+        const lines = found.map(one => `<li class="${one.can ? "can" : "cannot"}"><b>${one.can ? "Hire now" : "When you have " + show(one.need)}</b>: ${esc(one.name)} the ${esc(one.profession)}, ${one.fee} gold and ${one.fee / 100}% of loot
                 <span class="way" style="color:var(--blue)">${esc(where(one.x, one.y))}</span>${one.fixed ? " (lives there)" : ""}${one.why ? `<br><span class="why">${esc(one.why)}</span>` : ""}</li>`);
         const full = have.length >= slots;
         return `<p>Followers: <b>${have.length}/${slots}</b>${have.length ? " (" + esc(have.join(", ")) + ")" : ""}${full ? ' <span style="color:var(--amber)">Full: dismiss one first.</span>' : ""}</p>
@@ -816,7 +827,7 @@ function drawMap(panel, canvas) {
             const wishes = other.type === "hire" ? hireWishes(other) : null;
             if (!wishes || wishes.have.length >= wishes.slots) { continue; }
             for (const one of wishes.found.slice(0, other.limit || 4)) {
-                marks.push({ x: one.x, y: one.y, color: one.can ? "#62a5e0" : "#8b93a3", label: (one.can ? "hire: " : "at " + one.fee + ": ") + one.profession });
+                marks.push({ x: one.x, y: one.y, color: one.can ? "#62a5e0" : "#8b93a3", label: (one.can ? "hire: " : "at " + show(one.need) + ": ") + one.profession });
                 if (one.can && !hireTarget) { hireTarget = one; }
             }
         }
@@ -903,6 +914,7 @@ function build() {
     root.innerHTML = "";
     document.body.style.fontSize = (board.font_size || 17) + "px";
     document.title = board.title || "OpenYAMM companion";
+    let row = null;
     (board.panels || []).forEach((panel, index) => {
         const section = document.createElement("section");
         section.className = "panel t-" + esc(panel.type) + (panel.tone ? " " + esc(panel.tone) : "");
@@ -915,13 +927,20 @@ function build() {
             body.querySelector("canvas").addEventListener("click", () => { panel.view = (panel.view || "follow") === "follow" ? "all" : "follow"; render(); });
         }
         section.appendChild(body);
-        root.appendChild(section);
+        // Panels in a row follow each other in the list and share the row's name.
+        if (!panel.row) { row = null; root.appendChild(section); return; }
+        if (!row || row.dataset.row !== String(panel.row)) {
+            row = document.createElement("div"); row.className = "row"; row.dataset.row = panel.row; root.appendChild(row);
+        }
+        if (panel.width) { section.style.setProperty("--grow", String(panel.width)); }
+        if (panel.keep_in_view) { section.classList.add("keep-in-view"); }
+        row.appendChild(section);
     });
     render();
 }
 
 function render() {
-    for (const section of document.querySelectorAll("#board > section")) {
+    for (const section of document.querySelectorAll("#board section.panel")) {
         const panel = (board.panels || [])[Number(section.dataset.index)];
         if (!panel) { continue; }
         const body = section.querySelector(".body");
