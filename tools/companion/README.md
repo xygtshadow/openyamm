@@ -21,12 +21,15 @@ The page writes back one thing, so that the assistant sees what the player sees:
 game's server takes the page's `PUT`), rewritten whenever the list of done steps changes:
 
 ```json
-{ "board": "any-name", "done": ["chest-4", "apples"], "next": "chest-1", "written": "2026-12-20T22:55:05.133Z" }
+{ "board": "any-name", "done": ["chest-4", "apples"], "by_hand": ["apples"], "next": "chest-1",
+  "written": "2026-12-20T22:55:05.133Z" }
 ```
 
 `done` holds the `id` (or the text, for a step without one) of every step drawn as done, whether by the board's
-`done`, by its `done_when` or by the player's click; `next` is the first step that is not. It is not part of the
-repository either.
+`done`, by its `done_when` or by the player's click; `by_hand` those the player clicked; `next` is the first step that
+is not done. It is not part of the repository either.
+
+An open page loads itself again when `index.html` changes, so an edit to the page needs no refresh.
 
 ## board.json
 
@@ -64,6 +67,10 @@ A panel title may carry `aside`: text, or `{tool, path, unit}`.
 Paths: `a.b`, `list[0]`, `list[key=value]` (first match), `list[*key=value]` and `list[*key!=value]` (all matches),
 `list.field` (that field of every element), `list.length`. Operators in `where`: `=`, `!=`, `~` (contains), `>`,
 `<`, `>=`, `<=`.
+
+A step stays done once its `done_when` was met (`"sticky": false` follows the condition instead), with one exception:
+a `quest_done` tick is taken back while the quest is in the journal, unless the player made the tick. While no game
+is loaded (the menu, a loading screen) no condition is met.
 
 `done_when` is one of: `{"chest_opened": 4}` or a list of chests, `{"quest_taken": "text"}`, `{"quest_done": "text"}`
 (the quest is no longer in the journal), `{"has_item": "name"}`, `{"sold": "name"}` (nobody carries or wears it any more), `{"on_map": "name"}`, `{"level_at_least": 4}` (every

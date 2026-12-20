@@ -93,6 +93,26 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 <div id="link">starting</div>
 <script>
 "use strict";
+// The page's file changed on the disk (an assistant edited it): load the new one, so that no tab is left running an
+// old page. A script of its own, so that a mistake in the one below cannot stop it.
+(() => {
+    let seen = null;
+    async function check() {
+        try {
+            const response = await fetch("index.html?t=" + Date.now(), { cache: "no-store" });
+            if (response.ok) {
+                const text = await response.text();
+                if (seen !== null && text !== seen) { location.reload(); return; }
+                seen = text;
+            }
+        } catch { /* the game is not running */ }
+        setTimeout(check, 5000);
+    }
+    check();
+})();
+</script>
+<script>
+"use strict";
 // The page draws board.json (a list of panels an assistant writes; see README.md beside this file) over the running
 // game's MCP server, which serves this page. Live pieces poll the tools they name; nothing here decides what to show.
 
@@ -128,10 +148,12 @@ async function call(tool, args) {
     return message.result;
 }
 
+// A tool's answer as data. Words in place of JSON ("No game is loaded: ...", at the menu or a loading screen) are no
+// data: taken as an answer they made every "this is gone" condition true.
 function resultJson(result) {
     const text = (result.content || []).find(part => part.type === "text");
     if (result.isError) { throw new Error(text ? text.text : "tool error"); }
-    try { return JSON.parse(text.text); } catch { return text ? text.text : null; }
+    try { return JSON.parse(text.text); } catch { return undefined; }
 }
 
 async function pump() {
@@ -354,11 +376,16 @@ function reportState() {
     if (!online || !boardText || !data("get_overview")) { return; }
     const done = [];
     const open = [];
+    const byHand = [];
     for (const panel of board.panels || []) {
         if (panel.type !== "steps") { continue; }
-        (panel.items || []).forEach((step, index) => (stepDone(step, index) ? done : open).push(step.id || step.text));
+        (panel.items || []).forEach((step, index) => {
+            const name = step.id || step.text;
+            (stepDone(step, index) ? done : open).push(name);
+            if (sticky[(board.id || "board") + ":" + name] === "hand") { byHand.push(name); }
+        });
     }
-    const text = JSON.stringify({ board: board.id || "board", done, next: open.length ? open[0] : null });
+    const text = JSON.stringify({ board: board.id || "board", done, by_hand: byHand, next: open.length ? open[0] : null });
     const now = performance.now();
     if (text !== stateSeen) { stateSeen = text; stateSince = now; }
     if (text === stateSent || now - stateSince < 1500) { return; }
@@ -369,10 +396,24 @@ function reportState() {
         .catch(() => { stateSent = ""; });
 }
 
+// A quest that is in the journal is not done, whatever was ticked from an earlier reading.
+function contradicted(condition) {
+    if (!condition || condition.quest_done === undefined) { return false; }
+    const quests = data("get_quests");
+    if (!quests || !Array.isArray(quests.journal_tabs)) { return false; }
+    const wanted = String(condition.quest_done).toLowerCase();
+    return quests.journal_tabs.flatMap(tab => tab.quests || []).some(q => String(q.text).toLowerCase().includes(wanted));
+}
+
 function stepDone(step, index) {
     if (step.done === true) { return true; }
     const id = (board.id || "board") + ":" + (step.id || step.text);
-    if (sticky[id]) { return true; }
+    if (sticky[id]) {
+        // The player's own tick stands. One the page made is taken back when the game says otherwise.
+        if (sticky[id] === "hand" || !contradicted(step.done_when)) { return true; }
+        delete sticky[id];
+        localStorage.setItem("companion-done", JSON.stringify(sticky));
+    }
     if (step.done_when && conditionMet(step.done_when)) {
         if (step.sticky !== false) { sticky[id] = 1; localStorage.setItem("companion-done", JSON.stringify(sticky)); }
         return true;
@@ -989,7 +1030,7 @@ document.addEventListener("click", event => {
     const item = event.target.closest && event.target.closest("li[data-step]");
     if (!item || event.target.closest("a")) { return; }
     const id = item.dataset.step;
-    if (sticky[id]) { delete sticky[id]; } else { sticky[id] = 1; }
+    if (sticky[id]) { delete sticky[id]; } else { sticky[id] = "hand"; }
     localStorage.setItem("companion-done", JSON.stringify(sticky));
     render();
 });
