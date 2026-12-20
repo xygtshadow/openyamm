@@ -43,6 +43,7 @@ b, strong { color: #fff; }
 .status { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: baseline; }
 .status .place { font-size: 1.35em; font-weight: 650; color: #fff; }
 .status .item { color: var(--dim); } .status .item b { color: var(--text); font-weight: 600; }
+.status + .party { margin-top: 8px; }
 .gold { color: var(--gold) !important; }
 .party { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
 .member { background: #1d212a; border-radius: 6px; padding: 6px 8px; min-width: 0; }
@@ -55,18 +56,20 @@ b, strong { color: #fff; }
     background: #2a2f3b; color: var(--text); }
 .tag.bad { background: #5a2226; color: #ffd0d0; } .tag.good { background: #1f4a2b; color: #c9f2d2; }
 .tag.gold { background: #4a3a17; }
-.t-steps ol { list-style: none; padding: 0; margin: 0; counter-reset: step; }
-.t-steps li { counter-increment: step; display: grid; grid-template-columns: 1.9em 1fr; gap: 2px 8px; padding: 5px 0;
+.t-steps ol { list-style: none; padding: 0; margin: 0; }
+.t-steps li { display: grid; grid-template-columns: 1.9em 1fr; gap: 2px 8px; padding: 5px 0;
     border-top: 1px solid var(--line); }
 .t-steps li { cursor: pointer; }
 .t-steps li:first-child { border-top: 0; }
-.t-steps li::before { content: counter(step); width: 1.7em; height: 1.7em; border-radius: 50%; background: #2a2f3b;
+.t-steps li::before { content: attr(data-n); width: 1.7em; height: 1.7em; border-radius: 50%; background: #2a2f3b;
     color: var(--dim); display: grid; place-items: center; font-size: 0.85em; font-weight: 650; }
 .t-steps li.next::before { background: var(--gold); color: #1a1405; }
 .t-steps li.next .what { color: #fff; font-weight: 600; }
 .t-steps li.done::before { content: "✓"; background: #1f4a2b; color: #c9f2d2; }
 .t-steps li.done .what { color: var(--faint); text-decoration: line-through; }
 .t-steps li.done .detail { display: none; }
+.t-steps .fold { cursor: pointer; color: var(--faint); font-size: 0.9em; padding: 2px 0 6px; border-bottom: 1px solid var(--line); }
+.t-steps .fold:hover { color: var(--dim); }
 .t-steps .detail { grid-column: 2; color: var(--dim); font-size: 0.9em; } .t-steps .detail p { margin: 0; }
 .t-steps .guard { grid-column: 2; font-size: 0.88em; }
 .t-steps .way { color: var(--blue); white-space: nowrap; }
@@ -127,6 +130,7 @@ let boardText = "";
 let online = false;
 let rpcId = 0;
 const sticky = JSON.parse(localStorage.getItem("companion-done") || "{}");
+const unfolded = new Set();   // step lists whose folded done steps the player opened
 const pictures = new Map();   // map file -> Image | "none" | "loading"
 
 function keyOf(tool, args) { return tool + " " + JSON.stringify(args || {}); }
@@ -534,7 +538,7 @@ const panels = {
             `<span class="item">${esc(o.reputation || "")}</span>`,
         ];
         for (const spell of o.party_spells || []) { bits.push(`<span class="tag good">${esc(spell.name || spell)}</span>`); }
-        return `<div class="status">${bits.join("")}</div>`;
+        return `<div class="status">${bits.join("")}</div>` + (panel.party ? panels.party() : "");
     },
 
     note(panel) { return rich(panel.text); },
@@ -589,16 +593,26 @@ const panels = {
 
     steps(panel) {
         let nextFound = false;
+        const states = (panel.items || []).map((step, index) => stepDone(step, index));
+        // With show_done only the last few done steps stay in the list; the others fold into one line that a click
+        // opens. A step keeps its number either way: it is its pin on the map.
+        const key = (board.id || "board") + ":" + (panel.title || "steps");
+        const doneAt = states.flatMap((done, index) => done ? [index] : []);
+        const extra = panel.show_done === undefined ? [] : doneAt.slice(0, Math.max(0, doneAt.length - panel.show_done));
+        const hidden = new Set(unfolded.has(key) ? [] : extra);
         const items = (panel.items || []).map((step, index) => {
-            const done = stepDone(step, index);
+            const done = states[index];
             const next = !done && !nextFound;
             if (next) { nextFound = true; }
+            if (hidden.has(index)) { return ""; }
             const way = step.at && !done ? ` <span class="way">${esc(onThisMap(step.at) ? where(step.at.x, step.at.y) : "in " + step.at.map)}</span>` : "";
-            return `<li class="${done ? "done" : next ? "next" : ""}" data-step="${esc((board.id || "board") + ":" + (step.id || step.text))}" title="Click to tick or untick"><span class="what">${rich(step.text).replace(/^<p>|<\/p>$/g, "")}${way}</span>
+            return `<li class="${done ? "done" : next ? "next" : ""}" data-n="${index + 1}" data-step="${esc((board.id || "board") + ":" + (step.id || step.text))}" title="Click to tick or untick"><span class="what">${rich(step.text).replace(/^<p>|<\/p>$/g, "")}${way}</span>
                 ${step.at && !done && onThisMap(step.at) && step.guards !== false ? guardHtml(step.at.x, step.at.y) : ""}
                 ${step.detail ? `<span class="detail">${rich(step.detail)}</span>` : ""}</li>`;
         });
-        return `<ol>${items.join("")}</ol>`;
+        const fold = !extra.length ? "" : `<div class="fold" data-fold="${esc(key)}">${unfolded.has(key)
+            ? "Hide the " + extra.length + " earlier done steps" : "✓ " + extra.length + " more steps done · show"}</div>`;
+        return `${fold}<ol>${items.join("")}</ol>`;
     },
 
     table(panel) {
@@ -1027,6 +1041,12 @@ function render() {
 
 // A click on a step ticks it by hand, or unticks one that was ticked (a met done_when ticks it again).
 document.addEventListener("click", event => {
+    const fold = event.target.closest && event.target.closest(".fold[data-fold]");
+    if (fold) {
+        if (!unfolded.delete(fold.dataset.fold)) { unfolded.add(fold.dataset.fold); }
+        render();
+        return;
+    }
     const item = event.target.closest && event.target.closest("li[data-step]");
     if (!item || event.target.closest("a")) { return; }
     const id = item.dataset.step;
