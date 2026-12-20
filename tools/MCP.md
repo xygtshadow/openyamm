@@ -135,9 +135,11 @@ as tools; a save's name there is letters, digits, `_`, `-` and `.`.
 
 ## How it works (developers)
 
-- `game/mcp/McpServer.*`: cpp-httplib on its own listen thread plus two worker threads. They never touch the game. A
-  state tool call raises a request and waits up to a second; `GameApplication::updateMcpServer` (main thread, once a
-  frame, also for undrawn frames) sees it in `beginFrame`, builds the state and calls `publishState`. While a client
+- `game/mcp/McpServer.*`: cpp-httplib on its own listen thread plus eight worker threads. They never touch the game.
+  A worker stays with a kept-alive connection while its client keeps sending, so each open companion page holds one;
+  a connection quiet for a second lets its worker go. A state tool call raises a request and waits up to a second;
+  `GameApplication::updateMcpServer` (main thread, once a frame, also for undrawn frames) sees it in `beginFrame`,
+  builds the state and calls `publishState`. While a client
   has called in the last ten minutes the game also publishes about once a second unasked (a build takes about 2.5 ms),
   so a call to a game that stopped drawing still gets the last frame's state. Console lines and screenshots are queued
   commands (`takeCommands`) the main thread answers; one not taken within two seconds is answered as "not drawing".

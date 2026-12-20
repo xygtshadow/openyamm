@@ -506,11 +506,14 @@ bool McpServer::start(int port, std::string &error)
 
     Impl *pImpl = m_pImpl.get();
     httplib::Server &server = pImpl->server;
-    // The clients are one or two assistants: two workers are plenty, and the default pool is one per core.
+    // A worker stays with a kept-alive connection while its client keeps sending, and a companion page polls several
+    // times a second, so every open page holds a worker. Leave room for a few pages (a tab opened at each game start
+    // stays open) besides the assistants, and free a worker from a quiet connection after a second.
     server.new_task_queue = []()
     {
-        return new httplib::ThreadPool(2);
+        return new httplib::ThreadPool(8);
     };
+    server.set_keep_alive_timeout(1);
     server.set_payload_max_length(1024 * 1024);
 
     McpGameHandlers handlers;
