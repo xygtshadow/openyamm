@@ -11,10 +11,22 @@ OPENYAMM_MCP_PORT=39393 OPENYAMM_MCP_PAGES=tools/companion ./build/game/openyamm
 The page decides nothing. It draws `board.json` (in this folder, read again every two seconds), which an assistant
 following the game writes and rewrites. `watch.py` tells the assistant when to: it waits for a game event (new map,
 quest taken or ended, level gained, a skill or mastery learned, a member ill or down, an item broken, a camp wiped
-out, a shop restocked, a wanted hireling on the map, a gold target reached, the game closing), prints it and exits.
+out, a shop restocked, a wanted hireling on the map, a gold target reached, a step ticked or unticked on the page,
+the game closing), prints it and exits.
 The targets are the board's: `"watch": {"gold": [2000], "hirelings": ["Teacher"]}` (without `hirelings`, the
 professions of the board's `hire` panel).
 `board.json` is the player's own state and is not part of the repository.
+
+The page writes back one thing, so that the assistant sees what the player sees: `state.json` in this folder (the
+game's server takes the page's `PUT`), rewritten whenever the list of done steps changes:
+
+```json
+{ "board": "any-name", "done": ["chest-4", "apples"], "next": "chest-1", "written": "2026-12-20T22:55:05.133Z" }
+```
+
+`done` holds the `id` (or the text, for a step without one) of every step drawn as done, whether by the board's
+`done`, by its `done_when` or by the player's click; `next` is the first step that is not. It is not part of the
+repository either.
 
 ## board.json
 
@@ -22,7 +34,8 @@ professions of the board's `hire` panel).
 { "id": "any-name", "title": "tab title", "font_size": 17, "panels": [ ... ] }
 ```
 
-`id` keeps the ticked steps apart from another board's (they are remembered in the browser). Every panel takes
+`id` keeps the ticked steps apart from another board's (they are remembered in the browser, shared by its tabs, and
+written to `state.json`). Every panel takes
 `type` and an optional `title`. A panel that reads the game names an MCP tool; the page polls only the tools the board
 uses (positions every second, the rest every few seconds).
 

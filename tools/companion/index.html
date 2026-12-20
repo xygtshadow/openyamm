@@ -341,6 +341,34 @@ function conditionMet(condition) {
     return false;
 }
 
+// ---------- what the page shows, written down for the assistant
+
+// Which steps are drawn as done, and the first that is not, go into state.json beside this page (the game's server
+// takes the PUT), so that whoever wrote the board can see the player's own ticks. Sent once the list has stood still
+// for a moment, and only when it differs from the last one sent.
+let stateSent = "";
+let stateSeen = "";
+let stateSince = 0;
+
+function reportState() {
+    if (!online || !boardText || !data("get_overview")) { return; }
+    const done = [];
+    const open = [];
+    for (const panel of board.panels || []) {
+        if (panel.type !== "steps") { continue; }
+        (panel.items || []).forEach((step, index) => (stepDone(step, index) ? done : open).push(step.id || step.text));
+    }
+    const text = JSON.stringify({ board: board.id || "board", done, next: open.length ? open[0] : null });
+    const now = performance.now();
+    if (text !== stateSeen) { stateSeen = text; stateSince = now; }
+    if (text === stateSent || now - stateSince < 1500) { return; }
+    stateSent = text;
+    // A game too old to take the file answers 404: nothing to do about it. A failed send is tried again.
+    fetch("state.json", { method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...JSON.parse(text), written: new Date().toISOString() }) })
+        .catch(() => { stateSent = ""; });
+}
+
 function stepDone(step, index) {
     if (step.done === true) { return true; }
     const id = (board.id || "board") + ":" + (step.id || step.text);
@@ -953,6 +981,7 @@ function render() {
             if (aside && panel.aside) { aside.textContent = panel.aside.tool ? show(pick(data(panel.aside.tool, panel.aside.args), panel.aside.path)) + (panel.aside.unit || "") : panel.aside; }
         } catch (error) { body.innerHTML = `<div class="empty">${esc(error.message)}</div>`; }
     }
+    reportState();
 }
 
 // A click on a step ticks it by hand, or unticks one that was ticked (a met done_when ticks it again).
@@ -962,6 +991,13 @@ document.addEventListener("click", event => {
     const id = item.dataset.step;
     if (sticky[id]) { delete sticky[id]; } else { sticky[id] = 1; }
     localStorage.setItem("companion-done", JSON.stringify(sticky));
+    render();
+});
+// Another tab of this page ticked or unticked a step: show the same here.
+window.addEventListener("storage", event => {
+    if (event.key !== "companion-done") { return; }
+    for (const id of Object.keys(sticky)) { delete sticky[id]; }
+    try { Object.assign(sticky, JSON.parse(event.newValue || "{}")); } catch { /* keep none */ }
     render();
 });
 window.addEventListener("resize", render);

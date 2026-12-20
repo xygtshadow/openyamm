@@ -6,8 +6,9 @@
 It polls the game's MCP server (tools/MCP.md) every two seconds and compares with what it saw first. When the map
 changes, a quest is taken or ended, a member gains a level, can train, learns a skill or a mastery, falls ill or
 drops, an item breaks, a hostile camp is wiped out, a shop restocks, a wanted hireling turns up, the party's gold
-reaches a target or the game closes, it keeps collecting for --settle seconds (things come in bursts), prints one
-line per event and exits with 0.
+reaches a target, a step of the board is ticked or unticked on the page (by the player's click or by its done_when;
+the page writes them to state.json beside this file) or the game closes, it keeps collecting for --settle seconds
+(things come in bursts), prints one line per event and exits with 0.
 
 What it watches for by name comes from board.json beside it: "watch": {"gold": [2000], "hirelings": ["Teacher"]};
 without "hirelings" the professions of the board's hire panel are used. An assistant runs it in the background and is woken by its exit, rewrites board.json and starts it
@@ -42,12 +43,19 @@ def call(port, tool, arguments=None):
     return None
 
 
-def wishes():
-    """The board's gold targets and wanted professions, read afresh each time: the board changes while this runs."""
+def beside(name):
+    """A JSON file beside this script, read afresh each time (the board and the page's state change while this runs)."""
     try:
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "board.json"), encoding="utf-8") as file:
-            board = json.load(file)
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), name), encoding="utf-8") as file:
+            return json.load(file)
     except (OSError, ValueError):
+        return None
+
+
+def wishes():
+    """The board's gold targets and wanted professions."""
+    board = beside("board.json")
+    if not isinstance(board, dict):
         return [], []
     watch = board.get("watch", {})
     wanted = watch.get("hirelings")
@@ -55,6 +63,26 @@ def wishes():
         wanted = [wish.get("profession") for panel in board.get("panels", []) if panel.get("type") == "hire"
                   for wish in panel.get("want", [])]
     return sorted(watch.get("gold", [])), [name for name in wanted if name]
+
+
+def steps_done():
+    """The steps the page draws as done, by id; None while the page has written none (state.json)."""
+    state = beside("state.json")
+    if not isinstance(state, dict) or not isinstance(state.get("done"), list):
+        return None
+    return state["done"]
+
+
+def board_steps():
+    """The board's steps by id (the text for one without): the text to print, and whether the board itself says done."""
+    board = beside("board.json")
+    steps = {}
+    for panel in (board or {}).get("panels", []) if isinstance(board, dict) else []:
+        if panel.get("type") == "steps":
+            for step in panel.get("items", []):
+                steps[step.get("id") or step.get("text")] = (str(step.get("text", "")).replace("*", ""),
+                                                             step.get("done") is True)
+    return steps
 
 
 def slow_snapshot(port):
@@ -111,6 +139,7 @@ def snapshot(port, slow=None):
         "hostile": monsters.get("hostile_alive", 0),
         "gold": overview.get("gold", 0),
         "slow": slow,
+        "steps": steps_done(),
     }
 
 
@@ -174,6 +203,16 @@ def differences(old, new):
             events.append(f"the party has {new['gold']} gold (target {target})")
     if old.get("slow") and new.get("slow"):
         events += slow_differences(old["slow"], new["slow"], old["map"] != new["map"])
+    if old.get("steps") is not None and new.get("steps") is not None:
+        # Only steps the board still has: one taken off the board was not unticked, and one the board itself marks
+        # done was not ticked by anyone.
+        steps = board_steps()
+        for step in new["steps"]:
+            if step not in old["steps"] and step in steps and not steps[step][1]:
+                events.append("step done on the page: " + steps[step][0])
+        for step in old["steps"]:
+            if step not in new["steps"] and step in steps:
+                events.append("step unticked on the page: " + steps[step][0])
     if old["map"] == new["map"]:
         if new["camps"] < old["camps"]:
             events.append(f"a hostile camp was wiped out ({new['camps']} camps and {new['hostile']} hostile monsters left)")
@@ -215,6 +254,9 @@ def main():
         elif base is None:
             base = now
         else:
+            # The page wrote its steps for the first time: compare from there.
+            if base.get("steps") is None and now.get("steps") is not None:
+                base = dict(base, steps=now["steps"])
             fresh = differences(base, now)
             if fresh:
                 events = [e for e in events if not e.startswith("a hostile camp")] + [e for e in fresh if e not in events]
@@ -222,7 +264,7 @@ def main():
                 # Keep comparing with the first state for members and quests, but follow the map and the camps.
                 base = dict(base, in_game=now["in_game"], map=now.get("map"), camps=now.get("camps"),
                             hostile=now.get("hostile"), quests=now.get("quests", []), members=now.get("members", {}),
-                            gold=now.get("gold", 0), slow=now.get("slow"))
+                            gold=now.get("gold", 0), slow=now.get("slow"), steps=now.get("steps"))
 
         if first_event_time is not None and time.monotonic() - first_event_time >= options.settle:
             print("\n".join(events))

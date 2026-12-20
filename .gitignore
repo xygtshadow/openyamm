@@ -32,6 +32,8 @@ __pycache__/
 /logs/
 # Pins typed in the game's console (`pin <text>`), waiting for `oymap pins import`.
 /pins_inbox/
+# What the companion page writes down for the assistant (tools/companion/README.md).
+/tools/companion/state.json
 /openyamm.log
 /ai_trace.log
 /.codex

@@ -16,6 +16,8 @@ extern "C"
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -29,6 +31,11 @@ namespace
 using Clock = std::chrono::steady_clock;
 
 constexpr const char *EndpointPath = "/mcp";
+// The one file a served page may write beside itself (the companion page: which of its steps are done), for whoever
+// else reads the pages folder.
+constexpr const char *PageStatePath = "/state.json";
+constexpr const char *PageStateFileName = "state.json";
+constexpr size_t PageStateMaxBytes = 64 * 1024;
 // How long a state call waits for the main thread. Frames come many times a second; a window that draws none
 // (minimized) stands still, and the state published at its last frame is current.
 constexpr std::chrono::milliseconds StateWaitTimeout(1000);
@@ -340,6 +347,8 @@ struct McpServer::Impl
     bool running = false;
     bool controlAllowed = false;
     std::string pagesFolder;
+    // One page state write at a time.
+    std::mutex pageStateMutex;
 
     mutable std::mutex mutex;
     std::condition_variable published;
@@ -593,6 +602,60 @@ bool McpServer::start(int port, std::string &error)
         }
 
         server.set_default_headers({{"Cache-Control", "no-store"}});
+
+        // A page may leave one small JSON file in the folder, which the mount above serves back: the companion page
+        // writes down which steps the player has ticked, so that the assistant that wrote the board can read them.
+        // The name is fixed and the text must be JSON; written beside the file and moved over it, so a reader never
+        // finds half of one.
+        server.Put(PageStatePath, [pImpl](const httplib::Request &request, httplib::Response &response)
+        {
+            if (!originAllowed(request))
+            {
+                response.status = 403;
+                return;
+            }
+
+            if (request.body.size() > PageStateMaxBytes)
+            {
+                response.status = 413;
+                return;
+            }
+
+            if (!nlohmann::json::accept(request.body))
+            {
+                response.status = 400;
+                return;
+            }
+
+            const std::filesystem::path target = std::filesystem::path(pImpl->pagesFolder) / PageStateFileName;
+            std::filesystem::path partial = target;
+            partial += ".part";
+            const std::lock_guard<std::mutex> lock(pImpl->pageStateMutex);
+            bool written = false;
+
+            {
+                std::ofstream file(partial, std::ios::binary | std::ios::trunc);
+                file.write(request.body.data(), static_cast<std::streamsize>(request.body.size()));
+                file.flush();
+                written = file.good();
+            }
+
+            std::error_code errorCode;
+
+            if (written)
+            {
+                std::filesystem::rename(partial, target, errorCode);
+            }
+
+            if (!written || errorCode)
+            {
+                std::filesystem::remove(partial, errorCode);
+                response.status = 500;
+                return;
+            }
+
+            response.status = 204;
+        });
     }
 
     if (!server.bind_to_port("127.0.0.1", port))

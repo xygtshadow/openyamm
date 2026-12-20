@@ -106,6 +106,10 @@ read the game through the same port (the server answers a browser only from this
 `tools/companion` is such a page: a board an assistant composes, with a live map (`tools/companion/README.md`). The
 map tools give every place's `x` and `y` beside its direction and distance for it.
 
+A page can leave one note for whoever reads the folder: `PUT /state.json` with a JSON body of at most 64 KB writes
+`state.json` there (and `GET /state.json` serves it like any other file). The companion page keeps its list of done
+steps in it. No other file can be written.
+
 ## Control
 
 Without control (the default) `run_console_command` runs only commands that read or show things (`loc`, `map`,

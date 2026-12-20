@@ -60,7 +60,7 @@ public:
     void setControlAllowed(bool allowed);
     bool controlAllowed() const;
     // Before start: a folder of static pages served at "/" beside the endpoint (OPENYAMM_MCP_PAGES), for a page
-    // that shows the game in a browser. Empty serves none.
+    // that shows the game in a browser. Empty serves none. A page may PUT one small JSON file there, state.json.
     void setPagesFolder(std::string folder);
 
     // Listens on 127.0.0.1:port. False with error when the port cannot be bound.
